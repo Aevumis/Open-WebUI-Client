@@ -10,8 +10,7 @@ import {
 } from "./constants";
 import { safeGetHost } from "./url-utils";
 import { STORAGE_KEYS } from "./storage-keys";
-import { ChatCompletionRequest, ChatCompletionBody, ServerSettings } from "./types";
-import { getErrorMessage } from "./error-utils";
+import { ChatCompletionBody, ServerSettings } from "./types";
 import { withLock } from "./mutex";
 import { getStorageJSON, setStorageJSON } from "./storage-utils";
 
@@ -87,74 +86,78 @@ async function setOutbox(host: string, items: OutboxItem[]) {
 /**
  * Cleans up the outbox by removing expired items and items with too many retries.
  * Also enforces maximum item limit by removing oldest items if necessary.
+ *
+ * NOTE: This helper is lock-free by design. It performs a read-modify-write on
+ * the outbox and MUST only be called from within an already-held host lock
+ * (the mutex is not re-entrant — see lib/mutex.ts). Current callers are
+ * enqueue() and drain(), both of which hold the lock.
+ *
  * @param host - The host to clean up the outbox for
  * @returns Promise that resolves to the count of items removed
  */
 async function cleanupOutbox(host: string): Promise<number> {
-  return withLock(host, OUTBOX_LOCK_TIMEOUT, async () => {
-    const list = await getOutbox(host);
-    const now = Date.now();
+  const list = await getOutbox(host);
+  const now = Date.now();
 
-    // Filter out items that are too old or have too many retries
-    let filtered = list.filter((item) => {
-      const isExpired = now - item.createdAt > OUTBOX_ITEM_TTL;
-      const hasTooManyRetries = item.tries >= OUTBOX_MAX_RETRIES;
+  // Filter out items that are too old or have too many retries
+  let filtered = list.filter((item) => {
+    const isExpired = now - item.createdAt > OUTBOX_ITEM_TTL;
+    const hasTooManyRetries = item.tries >= OUTBOX_MAX_RETRIES;
 
-      if (isExpired || hasTooManyRetries) {
-        if (isExpired) {
-          logDebug("outbox", "removing expired item", {
-            id: item.id,
-            chatId: item.chatId,
-            ageMs: now - item.createdAt,
-            maxAgeMs: OUTBOX_ITEM_TTL,
-          });
-        }
-        if (hasTooManyRetries) {
-          logDebug("outbox", "removing item with too many retries", {
-            id: item.id,
-            chatId: item.chatId,
-            retries: item.tries,
-            maxRetries: OUTBOX_MAX_RETRIES,
-          });
-        }
-        return false;
+    if (isExpired || hasTooManyRetries) {
+      if (isExpired) {
+        logDebug("outbox", "removing expired item", {
+          id: item.id,
+          chatId: item.chatId,
+          ageMs: now - item.createdAt,
+          maxAgeMs: OUTBOX_ITEM_TTL,
+        });
       }
-      return true;
-    });
-
-    // If we still have too many items, remove the oldest ones
-    let removedCount = list.length - filtered.length;
-    if (filtered.length > MAX_OUTBOX_ITEMS) {
-      const itemsToRemove = filtered.length - MAX_OUTBOX_ITEMS;
-      // Sort by creation time (oldest first) and remove excess items
-      const sortedByAge = [...filtered].sort((a, b) => a.createdAt - b.createdAt);
-      const oldestItem = sortedByAge[0];
-      const oldestIds = sortedByAge.slice(0, itemsToRemove).map((item) => item.id);
-
-      filtered = filtered.filter((item) => !oldestIds.includes(item.id));
-      removedCount += itemsToRemove;
-
-      logInfo("outbox", "removing oldest items due to size limit", {
-        host,
-        itemsRemoved: itemsToRemove,
-        totalItems: MAX_OUTBOX_ITEMS,
-        oldestItemAge: oldestItem ? now - oldestItem.createdAt : 0,
-      });
+      if (hasTooManyRetries) {
+        logDebug("outbox", "removing item with too many retries", {
+          id: item.id,
+          chatId: item.chatId,
+          retries: item.tries,
+          maxRetries: OUTBOX_MAX_RETRIES,
+        });
+      }
+      return false;
     }
-
-    // Write back the cleaned outbox if anything was removed
-    if (removedCount > 0) {
-      await setOutbox(host, filtered);
-      logInfo("outbox", "cleanup completed", {
-        host,
-        itemsRemoved: removedCount,
-        originalCount: list.length,
-        finalCount: filtered.length,
-      });
-    }
-
-    return removedCount;
+    return true;
   });
+
+  // If we still have too many items, remove the oldest ones
+  let removedCount = list.length - filtered.length;
+  if (filtered.length > MAX_OUTBOX_ITEMS) {
+    const itemsToRemove = filtered.length - MAX_OUTBOX_ITEMS;
+    // Sort by creation time (oldest first) and remove excess items
+    const sortedByAge = [...filtered].sort((a, b) => a.createdAt - b.createdAt);
+    const oldestItem = sortedByAge[0];
+    const oldestIds = new Set(sortedByAge.slice(0, itemsToRemove).map((item) => item.id));
+
+    filtered = filtered.filter((item) => !oldestIds.has(item.id));
+    removedCount += itemsToRemove;
+
+    logInfo("outbox", "removing oldest items due to size limit", {
+      host,
+      itemsRemoved: itemsToRemove,
+      totalItems: MAX_OUTBOX_ITEMS,
+      oldestItemAge: oldestItem ? now - oldestItem.createdAt : 0,
+    });
+  }
+
+  // Write back the cleaned outbox if anything was removed
+  if (removedCount > 0) {
+    await setOutbox(host, filtered);
+    logInfo("outbox", "cleanup completed", {
+      host,
+      itemsRemoved: removedCount,
+      originalCount: list.length,
+      finalCount: filtered.length,
+    });
+  }
+
+  return removedCount;
 }
 
 /**

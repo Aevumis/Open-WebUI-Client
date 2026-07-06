@@ -114,19 +114,19 @@ export async function fullSync(
     if (minInterval) await new Promise((r) => setTimeout(r, minInterval));
   }
 
-  if (chats.length > 0) {
-    const now = Date.now();
-    await AsyncStorage.setItem(STORAGE_KEYS.syncDone(host), String(now));
-    await AsyncStorage.setItem(STORAGE_KEYS.syncLastTime(host), String(now));
-    await AsyncStorage.setItem(STORAGE_KEYS.syncVersion(host), "1"); // Version for future migration
-    logInfo("sync", "done flag set", {
-      host,
-      conversations: chats.length,
-      messages: messagesCount,
-    });
-  } else {
-    logDebug("sync", "done flag NOT set (no conversations fetched)");
-  }
+  // Reaching this point means the conversation list crawl completed without a
+  // network/HTTP error (fetchJSON throws on failure). Mark the sync done even
+  // when there are zero conversations — an empty (or fully-archived) account is
+  // a completed sync, not a reason to retry every few seconds forever.
+  const now = Date.now();
+  await AsyncStorage.setItem(STORAGE_KEYS.syncDone(host), String(now));
+  await AsyncStorage.setItem(STORAGE_KEYS.syncLastTime(host), String(now));
+  await AsyncStorage.setItem(STORAGE_KEYS.syncVersion(host), "1"); // Version for future migration
+  logInfo("sync", "done flag set", {
+    host,
+    conversations: chats.length,
+    messages: messagesCount,
+  });
   return { conversations: chats.length, messages: messagesCount };
 }
 

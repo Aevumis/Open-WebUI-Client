@@ -10,6 +10,7 @@ import { WebView, WebViewMessageEvent } from "react-native-webview";
 import { useWebViewHandlers } from "../hooks/useWebViewHandlers";
 import { getSyncMode, WEBVIEW_DRAIN_CHECK_INTERVAL, WEBVIEW_DRAIN_TIMEOUT } from "../lib/constants";
 import { getErrorMessage } from "../lib/error-utils";
+import { sanitizeFilename } from "../lib/file-utils";
 import { debug as logDebug, info as logInfo } from "../lib/log";
 import { count, getSettings, getToken, listOutbox } from "../lib/outbox";
 import { isFullSyncDone } from "../lib/sync";
@@ -31,6 +32,14 @@ type WebViewPermissionRequest = {
   grant: (resources: string[]) => void;
   deny: () => void;
 };
+
+// Only these Android WebView resources are ever granted. Anything else
+// (protected media id, MIDI, clipboard, etc.) is denied rather than
+// rubber-stamped. See onPermissionRequest below.
+const ALLOWED_WEBVIEW_RESOURCES = [
+  "android.webkit.resource.VIDEO_CAPTURE",
+  "android.webkit.resource.AUDIO_CAPTURE",
+];
 
 export default function OpenWebUIView({
   baseUrl,
@@ -319,11 +328,20 @@ export default function OpenWebUIView({
       domStorageEnabled
       mediaPlaybackRequiresUserAction={false}
       allowsInlineMediaPlayback
+      // iOS: let the native layer grant camera/mic only for the server's own
+      // origin and prompt otherwise, instead of blanket-granting.
+      mediaCapturePermissionGrantType="grantIfSameHostElsePrompt"
       {...(Platform.OS === "android" && {
         onPermissionRequest: async (request: WebViewPermissionRequest) => {
-          const { resources } = request;
-          logInfo("webview", "permission request", { resources });
-          request.grant(resources);
+          const requested = Array.isArray(request.resources) ? request.resources : [];
+          // Grant only the camera/mic resources we actually support; deny the rest.
+          const granted = requested.filter((r) => ALLOWED_WEBVIEW_RESOURCES.includes(r));
+          logInfo("webview", "permission request", { requested, granted });
+          if (granted.length > 0) {
+            request.grant(granted);
+          } else {
+            request.deny();
+          }
         },
       })}
       // Encourage Android to respect dark theme at the rendering layer (in addition to page CSS)
@@ -331,7 +349,7 @@ export default function OpenWebUIView({
       onFileDownload={async (e) => {
         try {
           const url = e.nativeEvent.downloadUrl;
-          const filename = url.split("/").pop() || "download";
+          const filename = sanitizeFilename(url.split("/").pop());
           const dir = FileSystem.documentDirectory + "downloads/";
           await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
           const dest = dir + filename;

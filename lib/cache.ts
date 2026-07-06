@@ -1,7 +1,13 @@
 import * as FileSystem from "expo-file-system/legacy";
-import { CACHE_EVICTION_TARGET, CACHE_MAX_SIZE_BYTES } from "./constants";
+import { CACHE_EVICTION_TARGET, CACHE_INDEX_LOCK_TIMEOUT, CACHE_MAX_SIZE_BYTES } from "./constants";
+import { withLock } from "./mutex";
 import { ConversationData } from "./types";
 import { safeParseUrl } from "./url-utils";
+
+// All read-modify-write access to index.json is serialized under this key so
+// concurrent writers (native sync loop + WebView cacheResponse messages) can't
+// clobber each other's index entries and orphan files on disk.
+const INDEX_LOCK_KEY = "cache-index";
 
 export type CachedEntry = {
   url: string;
@@ -21,8 +27,6 @@ export type CacheIndexItem = {
 
 const ROOT = FileSystem.documentDirectory + "openwebui-cache/";
 const INDEX_PATH = ROOT + "index.json";
-
-let evictionInProgress = false;
 
 async function ensureDir(path: string) {
   await FileSystem.makeDirectoryAsync(path, { intermediates: true }).catch(() => {});
@@ -45,6 +49,17 @@ function entryPath(host: string, id: string) {
   return `${ROOT}${host}/conversations/${id}.json`;
 }
 
+// Deterministic 32-bit string hash (djb2) rendered in base36. Used as a stable
+// fallback id so re-caching the same URL overwrites its entry instead of
+// creating a fresh random one on every write (which silently duplicated data).
+function hashUrl(url: string): string {
+  let h = 5381;
+  for (let i = 0; i < url.length; i++) {
+    h = (h * 33) ^ url.charCodeAt(i);
+  }
+  return "u_" + (h >>> 0).toString(36);
+}
+
 function parseIdFromUrl(url: string) {
   const u = safeParseUrl(url);
   if (u) {
@@ -55,7 +70,7 @@ function parseIdFromUrl(url: string) {
     const id = parts[idx + 1];
     if (idx >= 0 && id) return id;
   }
-  return String(Math.random()).slice(2);
+  return hashUrl(url);
 }
 
 /**
@@ -100,62 +115,64 @@ export async function getCacheIndex(): Promise<CacheIndexItem[]> {
  * @returns Promise resolving to the actual total size in bytes
  */
 export async function recalculateSize(): Promise<number> {
-  const idx = (await readJSON<Record<string, CacheIndexItem>>(INDEX_PATH)) || {};
-  let actualSize = 0;
-  let changed = false;
+  return withLock(INDEX_LOCK_KEY, CACHE_INDEX_LOCK_TIMEOUT, async () => {
+    const idx = (await readJSON<Record<string, CacheIndexItem>>(INDEX_PATH)) || {};
+    let actualSize = 0;
+    let changed = false;
 
-  for (const [key, meta] of Object.entries(idx)) {
-    try {
-      const info = await FileSystem.getInfoAsync(entryPath(meta.host, meta.id));
-      if (info.exists) {
-        if (info.size !== meta.size) {
-          meta.size = info.size || 0;
+    for (const [key, meta] of Object.entries(idx)) {
+      try {
+        const info = await FileSystem.getInfoAsync(entryPath(meta.host, meta.id));
+        if (info.exists) {
+          if (info.size !== meta.size) {
+            meta.size = info.size || 0;
+            changed = true;
+          }
+          actualSize += meta.size;
+        } else {
+          // File missing, remove from index
+          delete idx[key];
           changed = true;
         }
-        actualSize += meta.size;
-      } else {
-        // File missing, remove from index
-        delete idx[key];
-        changed = true;
+      } catch {
+        // Skip error checking for individual files
       }
-    } catch {
-      // Skip error checking for individual files
     }
-  }
 
-  if (changed) {
-    await writeJSON(INDEX_PATH, idx);
-  }
-  return actualSize;
+    if (changed) {
+      await writeJSON(INDEX_PATH, idx);
+    }
+    return actualSize;
+  });
 }
 
 async function touchIndex(host: string, id: string, title?: string) {
-  const key = `${host}/${id}`;
-  const idx = (await readJSON<Record<string, CacheIndexItem>>(INDEX_PATH)) || {};
-  const stat = await FileSystem.getInfoAsync(entryPath(host, id));
-  const size = stat.exists ? (stat.size ?? 0) : 0;
-  idx[key] = {
-    key,
-    id,
-    host,
-    lastAccess: Date.now(),
-    size,
-    title: title || idx[key]?.title,
-  };
-  await ensureDir(ROOT);
-  await writeJSON(INDEX_PATH, idx);
+  return withLock(INDEX_LOCK_KEY, CACHE_INDEX_LOCK_TIMEOUT, async () => {
+    const key = `${host}/${id}`;
+    const idx = (await readJSON<Record<string, CacheIndexItem>>(INDEX_PATH)) || {};
+    const stat = await FileSystem.getInfoAsync(entryPath(host, id));
+    const size = stat.exists ? (stat.size ?? 0) : 0;
+    idx[key] = {
+      key,
+      id,
+      host,
+      lastAccess: Date.now(),
+      size,
+      title: title || idx[key]?.title,
+    };
+    await ensureDir(ROOT);
+    await writeJSON(INDEX_PATH, idx);
+  });
 }
 
-async function totalSize(idx: Record<string, CacheIndexItem>) {
+function totalSize(idx: Record<string, CacheIndexItem>) {
   return Object.values(idx).reduce((sum, it) => sum + (it.size || 0), 0);
 }
 
 async function enforceLimit() {
-  if (evictionInProgress) return;
-  evictionInProgress = true;
-  try {
+  return withLock(INDEX_LOCK_KEY, CACHE_INDEX_LOCK_TIMEOUT, async () => {
     const idx = (await readJSON<Record<string, CacheIndexItem>>(INDEX_PATH)) || {};
-    let size = await totalSize(idx);
+    let size = totalSize(idx);
     if (size <= CACHE_MAX_SIZE_BYTES) return;
 
     // LRU eviction
@@ -173,7 +190,5 @@ async function enforceLimit() {
       }
     }
     await writeJSON(INDEX_PATH, idx);
-  } finally {
-    evictionInProgress = false;
-  }
+  });
 }

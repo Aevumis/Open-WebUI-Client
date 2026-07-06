@@ -28,6 +28,7 @@ export const SYNC_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000; // 7 days default lookb
 export const CACHE_MAX_SIZE_BYTES = 100 * 1024 * 1024; // 100MB
 export const CACHE_EVICTION_TARGET = 0.9; // Target 90% of max size after eviction
 export const CACHE_INDEX_SAVE_DEBOUNCE = 500; // Debounce cache index writes
+export const CACHE_INDEX_LOCK_TIMEOUT = 30000; // Timeout for acquiring the cache index lock
 
 // UI & UX
 export const SEARCH_DEBOUNCE = 300; // Debounce search input

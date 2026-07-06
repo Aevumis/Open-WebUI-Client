@@ -6,10 +6,20 @@ import React, { useCallback } from "react";
 import { Alert, Platform } from "react-native";
 import Toast from "react-native-toast-message";
 
+import AsyncStorage from "@react-native-async-storage/async-storage";
+
 import { cacheApiResponse, type CachedEntry } from "../lib/cache";
 import { getErrorMessage } from "../lib/error-utils";
+import { sanitizeFilename } from "../lib/file-utils";
 import { debug as logDebug, info as logInfo } from "../lib/log";
-import { count, getToken, removeOutboxItems, setToken } from "../lib/outbox";
+import {
+  count,
+  enqueue,
+  getToken,
+  removeOutboxItems,
+  setToken,
+  type OutboxItem,
+} from "../lib/outbox";
 import { STORAGE_KEYS } from "../lib/storage-keys";
 import { getStorageJSON, removeStorageItem, setStorageJSON } from "../lib/storage-utils";
 import { ChatCompletionBody, ConversationData, WebViewMessage } from "../lib/types";
@@ -55,7 +65,14 @@ export function useWebViewHandlers(context: WebViewHandlersContext) {
   const handleSyncDone = useCallback(
     async (msg: Extract<WebViewMessage, { type: "syncDone" }>) => {
       try {
-        await setStorageJSON(STORAGE_KEYS.syncDone(host), Date.now());
+        // Write the sync flags in the SAME format as native fullSync (sync.ts)
+        // so both the native and webview-assisted paths are interchangeable:
+        // a raw millisecond string via AsyncStorage, plus lastTime/version so a
+        // later incremental sync has a valid cutoff to work from.
+        const now = String(Date.now());
+        await AsyncStorage.setItem(STORAGE_KEYS.syncDone(host), now);
+        await AsyncStorage.setItem(STORAGE_KEYS.syncLastTime(host), now);
+        await AsyncStorage.setItem(STORAGE_KEYS.syncVersion(host), "1");
         logInfo("sync", "done flag set (webview-assisted)", {
           host,
           conversations: msg.conversations,
@@ -78,7 +95,12 @@ export function useWebViewHandlers(context: WebViewHandlersContext) {
     ) => {
       if (msg.chatId && msg.body) {
         const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-        await enqueueWrapper(host, { id, chatId: msg.chatId, body: msg.body });
+        const item: Omit<OutboxItem, "tries" | "createdAt"> = {
+          id,
+          chatId: msg.chatId,
+          body: msg.body,
+        };
+        await enqueue(host, item);
         const c = await count(host);
         logInfo("outbox", "enqueued", {
           chatId: msg.chatId,
@@ -110,7 +132,7 @@ export function useWebViewHandlers(context: WebViewHandlersContext) {
   const handleDownloadBlob = useCallback(
     async (msg: Extract<WebViewMessage, { type: "downloadBlob" }>) => {
       if (msg.base64) {
-        const filename = msg.filename || "download";
+        const filename = sanitizeFilename(msg.filename);
         const uri = FileSystem.documentDirectory + `downloads/` + filename;
         await FileSystem.makeDirectoryAsync(FileSystem.documentDirectory + "downloads", {
           intermediates: true,
@@ -296,10 +318,4 @@ export function useWebViewHandlers(context: WebViewHandlersContext) {
     handleExternalLink,
     handleCacheResponse,
   };
-}
-
-// Helper to avoid importing enqueue directly in the hook if not needed, but we do need it
-import { enqueue } from "../lib/outbox";
-async function enqueueWrapper(host: string, item: any) {
-  await enqueue(host, item);
 }

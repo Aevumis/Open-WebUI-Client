@@ -113,6 +113,23 @@ describe("sync", () => {
       (outbox.getToken as jest.Mock).mockResolvedValue(null);
       await expect(fullSync(mockBaseUrl)).rejects.toThrow("No auth token captured yet");
     });
+
+    it("marks sync done even for an empty account (no conversations)", async () => {
+      // Regression: previously the done flag was only set when chats.length > 0,
+      // so an empty/fully-archived account re-ran fullSync every few seconds forever.
+      (global.fetch as jest.Mock).mockResolvedValue({
+        ok: true,
+        json: async () => [], // list is empty on the first page
+      });
+
+      const result = await fullSync(mockBaseUrl);
+
+      expect(result.conversations).toBe(0);
+      expect(AsyncStorage.setItem).toHaveBeenCalledWith(
+        expect.stringContaining("sync:done"),
+        expect.any(String)
+      );
+    });
   });
 
   describe("manualSync", () => {

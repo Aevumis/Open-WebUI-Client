@@ -21,11 +21,9 @@ jest.mock("../url-utils", () => ({
   },
 }));
 
-// Mock mutex to avoid complex lock logic in tests
-jest.mock("../mutex", () => ({
-  withLock: jest.fn().mockImplementation((key, timeout, fn) => fn()),
-  acquireLock: jest.fn().mockImplementation(() => Promise.resolve(() => {})),
-}));
+// NOTE: the real mutex is intentionally NOT mocked here. Mocking it previously
+// hid a production deadlock where enqueue()/drain() self-deadlocked by nesting
+// locks on the same host key. These tests exercise the real locking path.
 
 describe("outbox", () => {
   const host = "example.com";
