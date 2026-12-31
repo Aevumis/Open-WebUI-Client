@@ -11,3 +11,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added/Changed
 - fix(release): make PR creation non-fatal due to permission restrictions (a1eefe9)
+## [1.0.1-rc13] - 2026-12-31
+
+### Added/Changed
+- feat: choose the chat for what is shared from other apps (002c4a9)
