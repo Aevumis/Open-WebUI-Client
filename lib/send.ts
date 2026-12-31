@@ -80,7 +80,10 @@ export async function sendQueued(api: Transport, item: SendItem): Promise<SendOu
 
 async function send(api: Transport, item: SendItem): Promise<SendOutcome> {
   const chatPath = `/api/v1/chats/${item.chatId}`;
-  const chatRes = await api.request(chatPath);
+  const [chatRes, versionRes] = await Promise.all([
+    api.request(chatPath),
+    api.request("/api/version"),
+  ]);
   if (chatRes.status === 401) {
     // Older servers also answer 401 for a chat that no longer exists.
     const session = await api.request("/api/v1/auths/");
@@ -97,7 +100,6 @@ async function send(api: Transport, item: SendItem): Promise<SendOutcome> {
     | undefined;
   if (!record?.chat) return { kind: "retry", error: "Unexpected response from the server" };
 
-  const versionRes = await api.request("/api/version");
   if (!isOk(versionRes)) return classify(versionRes);
   const serverSaves = serverSavesMessages((versionRes.json as { version?: unknown })?.version);
 

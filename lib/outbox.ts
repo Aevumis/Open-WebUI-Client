@@ -1,6 +1,7 @@
 import {
   MAX_OUTBOX_ITEMS,
   OUTBOX_MAX_RETRIES,
+  OUTBOX_PARALLEL_CHATS,
   OUTBOX_RETRY_BASE_MS,
   OUTBOX_RETRY_MAX_MS,
 } from "./constants";
@@ -146,17 +147,26 @@ export function drain(host: string, api: Transport): Promise<DrainResult> {
   return run;
 }
 
+async function getOutboxItem(id: string): Promise<OutboxItem | null> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<Row>(`${SELECT} WHERE id = ?`, [id]);
+  return row && { ...row, body: JSON.parse(row.body) as OutboxBody };
+}
+
 async function drainOnce(host: string, api: Transport): Promise<DrainResult> {
   const result: DrainResult = { sent: 0, failed: 0 };
-  // Messages in one chat go in order, each after the reply to the one before it.
-  const blockedChats = new Set<string>();
+  // Messages in one chat go in order, each after the reply to the one before it. So we send the
+  // first of each chat, and different chats at the same time.
+  const firsts = new Map<string, string>();
+  for (const i of await listOutbox(host)) {
+    if (i.status === "pending" && !firsts.has(i.chatId)) firsts.set(i.chatId, i.id);
+  }
+  const queue = [...firsts.values()];
 
-  for (const { id } of (await listOutbox(host)).filter((i) => i.status === "pending")) {
+  const sendOne = async (id: string) => {
     // Re-read: the user may have edited or deleted it while earlier ones were sending.
-    const item = (await listOutbox(host)).find((i) => i.id === id);
-    if (!item || item.status !== "pending" || blockedChats.has(item.chatId)) continue;
-    blockedChats.add(item.chatId);
-    if (item.nextAttemptAt > Date.now()) continue;
+    const item = await getOutboxItem(id);
+    if (!item || item.status !== "pending" || item.nextAttemptAt > Date.now()) return;
 
     let outcome: SendOutcome;
     sending.add(id);
@@ -172,12 +182,18 @@ async function drainOnce(host: string, api: Transport): Promise<DrainResult> {
       result.sent++;
     } else if (outcome.kind === "auth" || outcome.kind === "offline") {
       // Not this message's fault: leave its retry budget alone.
-      return { ...result, stopped: outcome.kind };
+      result.stopped ??= outcome.kind;
     } else if (outcome.kind === "retry" || outcome.kind === "failed") {
       const permanent = outcome.kind === "failed";
       await recordFailure(item, outcome.error, permanent);
       if (permanent || item.tries + 1 >= OUTBOX_MAX_RETRIES) result.failed++;
     }
-  }
+  };
+  const worker = async () => {
+    while (queue.length && !result.stopped) await sendOne(queue.shift()!);
+  };
+  // Wait for all of them even if one throws, so that no later drain overlaps with this one.
+  const runs = await Promise.allSettled(Array.from({ length: OUTBOX_PARALLEL_CHATS }, worker));
+  for (const r of runs) if (r.status === "rejected") throw r.reason;
   return result;
 }

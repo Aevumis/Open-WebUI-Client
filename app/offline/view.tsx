@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, FlatList, Share, Text, TouchableOpacity, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, router } from "expo-router";
@@ -7,11 +7,11 @@ import { readCachedEntry } from "../../lib/cache";
 import { contentText, messagePath } from "../../lib/chat-content";
 import { debug, warn } from "../../lib/log";
 import { useTheme } from "../../lib/theme";
-import Markdown from "react-native-markdown-display";
+import Markdown, { type MarkdownProps } from "react-native-markdown-display";
 
 // Render markdown with a library instead of custom parsing
 
-function MessageBubble({
+const MessageBubble = React.memo(function MessageBubble({
   role,
   content,
 }: {
@@ -20,6 +20,29 @@ function MessageBubble({
 }) {
   const C = useTheme();
   const [expanded, setExpanded] = useState(false);
+  const markdownStyle = useMemo<MarkdownProps["style"]>(
+    () => ({
+      body: { color: C.text, fontSize: 14 },
+      code_inline: {
+        fontFamily: "SpaceMono-Regular",
+        backgroundColor: C.code,
+        paddingHorizontal: 4,
+        color: C.text,
+      },
+      code_block: {
+        fontFamily: "SpaceMono-Regular",
+        backgroundColor: C.code,
+        borderRadius: 6,
+        padding: 10,
+        color: C.text,
+      },
+      heading1: { fontSize: 22, fontWeight: "700", color: C.text },
+      heading2: { fontSize: 20, fontWeight: "700", color: C.text },
+      heading3: { fontSize: 18, fontWeight: "700", color: C.text },
+      link: { color: C.accent },
+    }),
+    [C]
+  );
   const lines = content.split("\n").length;
   const isLong = lines > 10 || content.length > 1200;
   return (
@@ -32,28 +55,7 @@ function MessageBubble({
           padding: 12,
         }}
       >
-        <Markdown
-          style={{
-            body: { color: C.text, fontSize: 14 },
-            code_inline: {
-              fontFamily: "SpaceMono-Regular",
-              backgroundColor: C.code,
-              paddingHorizontal: 4,
-              color: C.text,
-            },
-            code_block: {
-              fontFamily: "SpaceMono-Regular",
-              backgroundColor: C.code,
-              borderRadius: 6,
-              padding: 10,
-              color: C.text,
-            },
-            heading1: { fontSize: 22, fontWeight: "700", color: C.text },
-            heading2: { fontSize: 20, fontWeight: "700", color: C.text },
-            heading3: { fontSize: 18, fontWeight: "700", color: C.text },
-            link: { color: C.accent },
-          }}
-        >
+        <Markdown style={markdownStyle}>
           {expanded || !isLong ? content : content.split("\n").slice(0, 10).join("\n") + "\n…"}
         </Markdown>
         {isLong && (
@@ -71,7 +73,7 @@ function MessageBubble({
       </View>
     </View>
   );
-}
+});
 
 export default function OfflineConversationView() {
   const C = useTheme();
@@ -135,6 +137,10 @@ export default function OfflineConversationView() {
           contentContainerStyle={{ padding: 12 }}
           data={messages}
           keyExtractor={(m) => m.id}
+          // Formatting messages is slow, so start with about a screenful.
+          initialNumToRender={4}
+          maxToRenderPerBatch={4}
+          windowSize={7}
           renderItem={({ item }) => <MessageBubble role={item.role} content={item.content} />}
           ListEmptyComponent={
             <Text style={{ padding: 16, color: C.muted }}>No messages in this conversation.</Text>

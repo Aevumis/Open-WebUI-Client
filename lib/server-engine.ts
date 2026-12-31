@@ -1,6 +1,7 @@
 import NetInfo from "@react-native-community/netinfo";
 import {
   OUTBOX_POLL_INTERVAL,
+  PAGE_LOAD_GRACE_MS,
   PROBE_INTERVAL_OFFLINE,
   PROBE_INTERVAL_ONLINE,
   SYNC_INTERVAL,
@@ -66,6 +67,9 @@ export class ServerEngine {
   private probeTimer: ReturnType<typeof setTimeout> | null = null;
   private outboxTimer: ReturnType<typeof setTimeout> | null = null;
   private syncTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Set while the page is loading. */
+  private pageTimer: ReturnType<typeof setTimeout> | null = null;
+  private disposed = false;
   private probing: Promise<void> | null = null;
   private syncing: Promise<SyncResult> | null = null;
 
@@ -115,8 +119,7 @@ export class ServerEngine {
       if (--this.users > 0) return;
       this.stopNetInfo?.();
       this.stopNetInfo = null;
-      for (const t of [this.probeTimer, this.outboxTimer, this.syncTimer]) if (t) clearTimeout(t);
-      this.probeTimer = this.outboxTimer = this.syncTimer = null;
+      this.stopTimers();
     };
   }
 
@@ -141,7 +144,7 @@ export class ServerEngine {
   private setConnection(connection: "online" | "offline") {
     const cameOnline = connection === "online" && this.state.connection !== "online";
     if (connection !== this.state.connection) this.set({ connection });
-    if (this.users === 0) return;
+    if (!this.active) return;
     if (this.probeTimer) clearTimeout(this.probeTimer);
     this.probeTimer = setTimeout(
       () => void this.checkConnection(),
@@ -152,11 +155,44 @@ export class ServerEngine {
 
   private catchUp() {
     void this.drainNow();
-    void this.autoSync();
+    // The page is what the user is waiting for, so don't compete with it.
+    if (!this.pageTimer) void this.autoSync();
+  }
+
+  /** The WebView started loading the site. Sync waits until it is done, but not for ever. */
+  pageLoading() {
+    this.pageDone(false);
+    this.pageTimer = setTimeout(() => this.pageDone(), PAGE_LOAD_GRACE_MS);
+  }
+
+  /** The page has loaded, or won't. */
+  pageDone(sync = true) {
+    if (!this.pageTimer) return;
+    clearTimeout(this.pageTimer);
+    this.pageTimer = null;
+    if (sync && this.active && this.state.connection === "online") void this.autoSync();
+  }
+
+  private get active() {
+    return this.users > 0 && !this.disposed;
+  }
+
+  /** The server was removed: stop, and save nothing more. */
+  dispose() {
+    this.disposed = true;
+    this.stopTimers();
+  }
+
+  private stopTimers() {
+    for (const t of [this.probeTimer, this.outboxTimer, this.syncTimer, this.pageTimer]) {
+      if (t) clearTimeout(t);
+    }
+    this.probeTimer = this.outboxTimer = this.syncTimer = this.pageTimer = null;
   }
 
   /** The WebView has a signed-in page we can make requests through. */
   pageReady() {
+    this.pageDone(false);
     this.set({ needsSignIn: false });
     if (this.state.connection === "online") this.catchUp();
     void this.checkBackgroundOffer();
@@ -164,6 +200,7 @@ export class ServerEngine {
 
   /** The WebView is showing the sign-in page. */
   async pageSignedOut(): Promise<void> {
+    this.pageDone();
     // The page's session can end before ours does.
     if (!(await hasNativeAccess(this.host))) this.set({ needsSignIn: true });
     this.set({ offerBackground: false });
@@ -240,7 +277,7 @@ export class ServerEngine {
   private scheduleDrain() {
     if (this.outboxTimer) clearTimeout(this.outboxTimer);
     this.outboxTimer = null;
-    if (this.users === 0 || this.state.pending === 0) return;
+    if (!this.active || this.state.pending === 0) return;
     this.outboxTimer = setTimeout(() => void this.drainNow(), OUTBOX_POLL_INTERVAL);
   }
 
@@ -267,6 +304,7 @@ export class ServerEngine {
     try {
       result = await syncServer(this.baseUrl, this.host, api, {
         ...opts,
+        isCancelled: () => this.disposed,
         onProgress: (progress) => this.set({ sync: { status: "syncing", progress } }),
       });
     } catch (e) {
@@ -287,7 +325,7 @@ export class ServerEngine {
 
     if (this.syncTimer) clearTimeout(this.syncTimer);
     this.syncTimer = null;
-    if (this.users > 0) {
+    if (this.active) {
       const healthy = result.ok && result.failed === 0;
       this.syncTimer = setTimeout(
         () => {
@@ -330,5 +368,6 @@ export function getEngine(baseUrl: string): ServerEngine | null {
 }
 
 export function forgetEngine(host: string) {
+  engines.get(host)?.dispose();
   engines.delete(host);
 }

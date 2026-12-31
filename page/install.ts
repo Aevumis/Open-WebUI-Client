@@ -101,6 +101,7 @@ function watchSession(post: (m: PageMessage) => void) {
     // Pages such as the approval of this app's session say nothing about the state.
     if (/\/auth\/./.test(pathname)) return;
     const signedOut = /\/auth\/?$/.test(pathname);
+    if (last === "ready" && !signedOut) return; // Nothing to look for.
     const showsApp = !!document.querySelector("#chat-input, #sidebar");
     // Pages without either, such as a shared chat, count after a while.
     const now = signedOut
@@ -188,6 +189,8 @@ const requestKey = (path: string, body: unknown) =>
 /** Queues chat requests that never reached the server, and copies opened chats to the cache. */
 function installFetch(host: string, post: (m: PageMessage) => void, appRequests: Set<string>) {
   const inner = window.fetch;
+  /** The chat handed over last, because the site often fetches the same one repeatedly. */
+  let captured = "";
   window.fetch = async function (input: RequestInfo | URL, init?: RequestInit) {
     let url: URL | null = null;
     try {
@@ -214,9 +217,13 @@ function installFetch(host: string, post: (m: PageMessage) => void, appRequests:
       const href = own.origin + own.pathname;
       res
         .clone()
-        .json()
-        .then((data) => {
-          if (data?.chat) post({ type: "cacheResponse", url: href, data });
+        .text()
+        .then((text) => {
+          if (text === captured) return;
+          const data = JSON.parse(text);
+          if (!data?.chat) return;
+          captured = text;
+          post({ type: "cacheResponse", url: href, data });
         })
         .catch(() => {});
     }

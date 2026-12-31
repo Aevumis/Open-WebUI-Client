@@ -20,12 +20,12 @@ A React Native/Expo mobile client for [Open WebUI](https://github.com/open-webui
 
 ### 🌐 **Multi-Server Management**
 - **Server Profiles**: Manage multiple Open WebUI instances with custom labels
-- **Per-Server Settings**: Individual sync preferences and rate limiting per server
+- **Per-Server Settings**: Individual sync preferences per server
 - **Authentication Handling**: Automatic token capture and management
 
 ### ⚡ **Performance Optimized**
 - **Intelligent Caching**: LRU cache eviction with configurable limits
-- **Rate Limiting**: Configurable requests per second to respect server limits
+- **Parallel Downloads**: Saves several chats at once; lower the number to go easy on a small server
 - **Background Tasks**: Non-blocking sync and queue processing
 
 ## Quick Start
@@ -113,7 +113,8 @@ Download official builds from GitHub Releases:
 
 Assets you will typically find per release:
 
-- `Open-WebUI-Client-<version>-android.apk` — Android APK for sideloading
+- `Open-WebUI-Client-<version>-android.apk` — Android APK for sideloading, for all recent phones
+- `Open-WebUI-Client-<version>-android-32bit.apk` — for older 32-bit phones, if the other one won't install
 - `Open-WebUI-Client-<version>-ios.ipa` — iOS IPA for internal/sideload testing (advanced users)
 - `SHA256SUMS.txt` — checksums for the above assets
 

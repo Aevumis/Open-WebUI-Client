@@ -138,6 +138,25 @@ describe("outbox", () => {
     expect(await countOutbox(HOST)).toEqual({ pending: 0, failed: 1 });
   });
 
+  it("sends to different chats at the same time", async () => {
+    const s = server();
+    for (const c of ["p1", "p2", "p3"]) {
+      s.addChat(c, NOW, history);
+      await enqueue(HOST, { chatId: c, body: { uiText: "x" } });
+    }
+    const inner = s.transport();
+    let now = 0;
+    let most = 0;
+    const request: typeof inner.request = async (path, init) => {
+      if (!path.endsWith("/completions")) return inner.request(path, init);
+      most = Math.max(most, ++now);
+      await new Promise((r) => setTimeout(r, 20));
+      return inner.request(path, init).finally(() => now--);
+    };
+    expect(await drain(HOST, { ...inner, request })).toEqual({ sent: 3, failed: 0 });
+    expect(most).toBe(3);
+  });
+
   it("does not send twice when drains overlap", async () => {
     const s = server();
     await enqueue(HOST, { chatId: "c1", body: { uiText: "x" } });

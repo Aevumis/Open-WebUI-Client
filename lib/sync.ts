@@ -1,5 +1,6 @@
 import { cacheApiResponse, getCachedVersions } from "./cache";
 import { toEpochMs } from "./chat-content";
+import { SYNC_BUSY_WAIT_MS } from "./constants";
 import { info as logInfo } from "./log";
 import { getSettings } from "./settings";
 import { STORAGE_KEYS } from "./storage-keys";
@@ -52,17 +53,20 @@ function parseList(json: unknown): ListedChat[] {
  * sync) avoids depending on the device clock and retries anything that failed last time.
  *
  * @param opts.force - Download every chat within the limit again
+ * @param opts.isCancelled - Checked before anything is saved
  */
 export async function syncServer(
   baseUrl: string,
   host: string,
   api: Transport,
-  opts: { force?: boolean; onProgress?: (p: SyncProgress) => void } = {}
+  opts: {
+    force?: boolean;
+    onProgress?: (p: SyncProgress) => void;
+    isCancelled?: () => boolean;
+  } = {}
 ): Promise<SyncResult> {
   try {
-    const { limitConversations, rps } = await getSettings(host);
-    const interval = 1000 / Math.max(1, rps);
-    const pause = () => new Promise((r) => setTimeout(r, interval));
+    const { limitConversations, parallel } = await getSettings(host);
     const cached = await getCachedVersions(host);
     const isStale = (c: ListedChat) => {
       const have = cached.get(c.id);
@@ -71,16 +75,18 @@ export async function syncServer(
 
     // Pinned chats are left out of the main list, and are the ones people most want offline.
     const listed = new Map<string, ListedChat>();
-    const pinned = await api.request("/api/v1/chats/pinned");
+    const getPage = (page: number) =>
+      api.request(`/api/v1/chats/?page=${page}&include_folders=true`);
+    const [pinned, firstPage] = await Promise.all([
+      api.request("/api/v1/chats/pinned"),
+      getPage(1),
+    ]);
     if (pinned.status === 401) check(pinned);
     if (pinned.status === 200) parseList(pinned.json).forEach((c) => listed.set(c.id, c));
 
     const recent = new Map<string, ListedChat>();
     for (let page = 1; recent.size < limitConversations; page++) {
-      await pause();
-      const items = parseList(
-        check(await api.request(`/api/v1/chats/?page=${page}&include_folders=true`)).json
-      );
+      const items = parseList(check(page === 1 ? firstPage : await getPage(page)).json);
       const before = recent.size;
       for (const c of items) if (recent.size < limitConversations) recent.set(c.id, c);
       // Also stops on servers that ignore `page` and repeat the same list.
@@ -90,23 +96,45 @@ export async function syncServer(
 
     const todo = [...listed.values()].filter(isStale);
     let failed = 0;
-    for (const [i, c] of todo.entries()) {
-      opts.onProgress?.({ done: i, total: todo.length });
-      await pause();
+    let done = 0;
+    let next = 0;
+    let stopped = false;
+    const download = async (c: ListedChat) => {
       const path = `/api/v1/chats/${c.id}`;
-      const r = await api.request(path);
+      let r = await api.request(path);
+      if (r.status === 429 || r.status === 503) {
+        await new Promise((resolve) => setTimeout(resolve, SYNC_BUSY_WAIT_MS));
+        r = await api.request(path);
+      }
       if (r.status === 401) check(r);
       const data = r.json as ConversationData | null | undefined;
       if (r.status !== 200 || !data?.id) {
         failed++;
-        continue;
+        return;
       }
+      if (stopped || opts.isCancelled?.()) return;
       await cacheApiResponse(
         host,
         { url: joinUrl(baseUrl, path), capturedAt: Date.now(), data, title: c.title },
         c.updatedAt
       );
-    }
+    };
+    const worker = async () => {
+      while (next < todo.length && !stopped && !opts.isCancelled?.()) {
+        const c = todo[next++]!;
+        try {
+          await download(c);
+        } catch (e) {
+          stopped = true;
+          throw e;
+        }
+        opts.onProgress?.({ done: ++done, total: todo.length });
+      }
+    };
+    if (todo.length) opts.onProgress?.({ done: 0, total: todo.length });
+    // Wait for all of them even if one throws, so that no later sync overlaps with this one.
+    const runs = await Promise.allSettled(Array.from({ length: Math.max(1, parallel) }, worker));
+    for (const r of runs) if (r.status === "rejected") throw r.reason;
 
     const result: SyncResult = { ok: true, downloaded: todo.length - failed, failed };
     if (failed === 0) await setStorageJSON(STORAGE_KEYS.syncLastTime(host), Date.now());

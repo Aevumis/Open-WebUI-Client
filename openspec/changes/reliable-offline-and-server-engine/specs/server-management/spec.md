@@ -23,7 +23,7 @@ The app SHALL list the configured servers and let the user open, name and remove
 - **THEN** the confirmation says how many will be lost
 
 ### Requirement: Per-Server Sync Settings
-The app SHALL offer, per server, the number of recent chats to save (1–500), requests per second (1–50), and whether to save chats automatically.
+The app SHALL offer, per server, the number of recent chats to save (1–500), chats to download at once (1–10), and whether to save chats automatically.
 
 #### Scenario: Value out of range
 - **WHEN** the user saves 9999 chats

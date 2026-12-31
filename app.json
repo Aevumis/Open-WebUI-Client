@@ -27,7 +27,6 @@
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#ffffff"
       },
-      "usesCleartextTraffic": true,
       "edgeToEdgeEnabled": true,
       "package": "com.aevumis.openwebuiclient",
       "permissions": [
@@ -45,6 +44,8 @@
     },
     "plugins": [
       "./plugins/local-notifications-only.js",
+      "./plugins/android-size.js",
+      "./plugins/allow-http.js",
       "expo-router",
       [
         "expo-splash-screen",

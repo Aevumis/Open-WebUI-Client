@@ -7,7 +7,6 @@ import { getCacheIndex, readCachedEntry } from "../lib/cache";
 import { messagePath } from "../lib/chat-content";
 import { enqueue, drain, listOutbox } from "../lib/outbox";
 import { probeServer } from "../lib/reachability";
-import { setSettings } from "../lib/settings";
 import { syncServer } from "../lib/sync";
 import { getTransport, nativeTransport, type Transport } from "../lib/transport";
 import {
@@ -112,7 +111,6 @@ beforeAll(async () => {
   await until("the stub model", async () =>
     (await call("GET", "/api/models")).data.some((m: any) => m.id === MODEL)
   );
-  await setSettings(HOST, { rps: 50 });
 });
 
 it("recognises the server", async () => {

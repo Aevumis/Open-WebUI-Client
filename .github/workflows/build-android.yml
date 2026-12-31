@@ -177,32 +177,13 @@ jobs:
         echo "Profile is production: $([[ "${{ env.PROFILE }}" == "production" ]] && echo "true" || echo "false")"
         
         if [[ "$URL" == *".aab"* ]] || [[ "${{ env.PROFILE }}" == "production" ]]; then
-          FILENAME="./app-build.aab"
+          mkdir -p artifacts
+          curl -fL "$URL" -o artifacts/app-build.aab
         else
-          FILENAME="./app-build.apk"
+          curl -fL "$URL" -o android-download
+          bash scripts/unpack-apks.sh android-download app-build artifacts
         fi
-        
-        echo "Downloading to: $FILENAME"
-        echo "Starting download..."
-        if curl -L "$URL" -o "$FILENAME"; then
-          echo "curl command completed successfully"
-        else
-          echo "curl command failed with exit code $?"
-          exit 1
-        fi
-        
-        # Verify download
-        echo "Checking if file exists: $FILENAME"
-        if [ -f "$FILENAME" ]; then
-          FILE_SIZE=$(du -h "$FILENAME" | cut -f1)
-          echo "Download successful. File size: $FILE_SIZE"
-          echo "ARTIFACT_FILE=$FILENAME" >> $GITHUB_ENV
-          echo "Successfully set ARTIFACT_FILE environment variable"
-        else
-          echo "Download failed - file not found"
-          ls -la . || true
-          exit 1
-        fi
+        ls -lh artifacts
         
         echo "Download step completed successfully"
 
@@ -217,19 +198,16 @@ jobs:
         echo "**Commit:** ${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
         echo "" >> $GITHUB_STEP_SUMMARY
         
-        # Get artifact size
-        if [ -f "$ARTIFACT_FILE" ]; then
-          ARTIFACT_SIZE=$(du -h "$ARTIFACT_FILE" | cut -f1)
-          ARTIFACT_TYPE=$(basename "$ARTIFACT_FILE" | cut -d'.' -f2 | tr '[:lower:]' '[:upper:]')
-          echo "**${ARTIFACT_TYPE} Size:** $ARTIFACT_SIZE" >> $GITHUB_STEP_SUMMARY
-        fi
+        for f in artifacts/*; do
+          echo "**$(basename "$f"):** $(du -h "$f" | cut -f1)" >> $GITHUB_STEP_SUMMARY
+        done
 
     - name: 📦 Upload Android Artifact
       if: success()
       uses: actions/upload-artifact@v4
       with:
         name: android-${{ env.PROFILE }}-${{ github.run_number }}
-        path: ${{ env.ARTIFACT_FILE }}
+        path: artifacts/
         retention-days: 30
 
     - name: 💬 Comment PR
@@ -241,22 +219,20 @@ jobs:
       with:
         script: |
           const fs = require('fs');
-          const artifactFile = process.env.ARTIFACT_FILE || './app-build.apk';
-          const artifactExists = fs.existsSync(artifactFile);
-          const artifactSize = artifactExists 
-            ? require('child_process').execSync(`du -h "${artifactFile}"`).toString().split('\t')[0]
-            : 'Unknown';
-          const artifactType = artifactFile.includes('.aab') ? 'AAB' : 'APK';
+          const files = fs.readdirSync('artifacts').map((f) => {
+            const mb = fs.statSync(`artifacts/${f}`).size / 1e6;
+            return `- **${f}:** ${mb.toFixed(1)} MB`;
+          });
           const lines = [
             '## 📱 Android Build Ready',
             '',
             '**Build completed successfully!**',
             `- **Profile:** ${process.env.PROFILE || 'auto-detected'}`,
-            `- **${artifactType} Size:** ${artifactSize}`,
+            ...files,
             '- **Download:** Check the "Artifacts" section in this workflow run',
             `- **Build ID:** ${process.env.BUILD_ID}`,
             '',
-            `You can download and test the ${artifactType} from the workflow artifacts.`
+            'You can download and test the build from the workflow artifacts.'
           ];
           const bodyText = lines.join('\n');
 

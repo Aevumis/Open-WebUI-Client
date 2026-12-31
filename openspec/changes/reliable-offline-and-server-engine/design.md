@@ -11,6 +11,7 @@ Open WebUI's chat API differs between versions. From 0.9 the server stores the u
 - **SQLite** instead of JSON files, for atomic writes and message-text search (trigram index, works across languages).
 - **Contract tests** run on 0.14.3 and 0.6.30, one version for each protocol.
 
+- **Background work runs inside a headless task on Android.** React Native stops timers while no screen is visible, and `fetch` needs one to return. A small native module starts the headless task, because React Native offers no way to do that from JavaScript.
 - **Local notifications only.** The push entitlement that `expo-notifications` adds is removed, so no push-enabled profile is needed.
 - **Shared text is pasted** into the composer. Inserting several lines any other way loses the text on 0.6.
 

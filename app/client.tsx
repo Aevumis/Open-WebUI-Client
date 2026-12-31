@@ -11,7 +11,7 @@ import { useEngineState } from "../hooks/useServerEngine";
 import { getErrorMessage } from "../lib/error-utils";
 import type { SessionRequest } from "../lib/session";
 import { getEngine, type EngineState, type ServerEngine } from "../lib/server-engine";
-import { getServers } from "../lib/servers";
+import { getServers, onServersChange } from "../lib/servers";
 import { usePendingShare } from "../lib/share";
 import { useTheme } from "../lib/theme";
 import { ServerItem } from "../lib/types";
@@ -25,14 +25,30 @@ export default function ClientScreen() {
   }>();
   const C = useTheme();
   const [server, setServer] = useState<ServerItem | null>(null);
+  const [missing, setMissing] = useState(false);
 
+  // This screen stays open underneath the server list, where a server can be renamed or removed.
   useEffect(() => {
-    void getServers().then((list) => {
-      const found = list.find((s) => s.id === id);
-      if (found && getEngine(found.url)) setServer(found);
-      else router.replace("/servers");
-    });
+    let current = true;
+    const update = async () => {
+      const found = (await getServers()).find((s) => s.id === id);
+      if (!current) return;
+      const usable = found && getEngine(found.url) ? found : null;
+      setServer(usable);
+      setMissing(!usable);
+    };
+    void update();
+    const unsubscribe = onServersChange(() => void update());
+    return () => {
+      current = false;
+      unsubscribe();
+    };
   }, [id]);
+  useFocusEffect(
+    useCallback(() => {
+      if (missing) router.replace("/servers");
+    }, [missing])
+  );
 
   const engine = server && getEngine(server.url);
   return (
@@ -179,7 +195,7 @@ function Client({
           borderBottomColor: C.separator,
         }}
       >
-        <LinkButton label="Servers" onPress={() => router.replace("/servers")} />
+        <LinkButton label="Servers" onPress={() => router.push("/servers")} />
         <View style={{ flex: 1, alignItems: "center" }}>
           <Text style={{ color: C.text, fontWeight: "700" }} numberOfLines={1}>
             {server.label || engine.host}
@@ -267,7 +283,7 @@ function StatusLine({ state }: { state: EngineState }) {
   if (state.connection === "offline") text = "Offline";
   else if (sync.status === "syncing") {
     text = sync.progress?.total
-      ? `Saving chats ${sync.progress.done + 1} of ${sync.progress.total}`
+      ? `Saving chats ${Math.min(sync.progress.done + 1, sync.progress.total)} of ${sync.progress.total}`
       : null; // Nothing to download: not worth a flicker every few minutes.
   } else if (state.needsSignIn) text = "Sign in to sync";
   else if (sync.status === "partial") text = `${sync.failed} chats not saved, retrying`;

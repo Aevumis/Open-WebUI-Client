@@ -14,6 +14,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LinkButton, PrimaryButton } from "../components/ui";
+import { MAX_PARALLEL } from "../lib/constants";
 import { countOutbox } from "../lib/outbox";
 import { probeServer } from "../lib/reachability";
 import {
@@ -82,7 +83,8 @@ export default function ServersScreen() {
 
   const open = async (id: string) => {
     await setActiveServer(id);
-    router.replace({ pathname: "/client", params: { id } });
+    // Returns to the open server if there is one, with its page as it was.
+    router.dismissTo({ pathname: "/client", params: { id } });
   };
 
   const add = async (url: string) => {
@@ -248,13 +250,13 @@ function ServerSettingsForm({
   const host = safeGetHost(item.url) ?? "";
   const [label, setLabel] = useState(item.label ?? "");
   const [limit, setLimit] = useState("");
-  const [rps, setRps] = useState("");
+  const [parallel, setParallel] = useState("");
   const [autoSync, setAutoSync] = useState(true);
 
   useEffect(() => {
     void getSettings(host).then((s) => {
       setLimit(String(s.limitConversations));
-      setRps(String(s.rps));
+      setParallel(String(s.parallel));
       setAutoSync(s.fullSyncOnLoad);
     });
   }, [host]);
@@ -265,10 +267,10 @@ function ServerSettingsForm({
       return Number.isFinite(n) ? Math.max(1, Math.min(max, n)) : undefined;
     };
     const limitConversations = clamp(limit, 500);
-    const requests = clamp(rps, 50);
+    const atOnce = clamp(parallel, MAX_PARALLEL);
     await setSettings(host, {
       ...(limitConversations && { limitConversations }),
-      ...(requests && { rps: requests }),
+      ...(atOnce && { parallel: atOnce }),
       fullSyncOnLoad: autoSync,
     });
     const list = await getServers();
@@ -290,10 +292,10 @@ function ServerSettingsForm({
         onChangeText={setLimit}
       />
       <Field
-        label="Requests per second (1–50)"
+        label={`Chats to download at once (1–${MAX_PARALLEL})`}
         keyboardType="number-pad"
-        value={rps}
-        onChangeText={setRps}
+        value={parallel}
+        onChangeText={setParallel}
       />
       <View style={{ flexDirection: "row", alignItems: "center", minHeight: 44 }}>
         <Text style={{ color: C.text, flex: 1 }}>Save chats automatically</Text>
@@ -344,7 +346,10 @@ function BackgroundAccess({ item }: { item: ServerItem }) {
             await endNativeAccess(item.url);
           } else {
             await setActiveServer(item.id);
-            router.replace({ pathname: "/client", params: { id: item.id, background: "1" } });
+            router.dismissTo({
+              pathname: "/client",
+              params: { id: item.id, background: "1" },
+            });
           }
         }}
       />

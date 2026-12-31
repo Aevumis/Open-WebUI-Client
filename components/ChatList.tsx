@@ -1,5 +1,5 @@
 import { router } from "expo-router";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   FlatList,
   ScrollView,
@@ -14,6 +14,34 @@ import { SEARCH_DEBOUNCE } from "../lib/constants";
 import { getErrorMessage } from "../lib/error-utils";
 import { warn as logWarn } from "../lib/log";
 import { useTheme } from "../lib/theme";
+
+// Creating a formatter is slow on Android, so don't do it for every row.
+let dateFormat: Intl.DateTimeFormat | null = null;
+function formatDate(ms: number): string {
+  dateFormat ??= new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return dateFormat.format(ms);
+}
+
+const Row = React.memo(function Row({ item }: { item: CacheIndexItem }) {
+  const C = useTheme();
+  const title = item.title || "Untitled chat";
+  const when = formatDate(item.updatedAt);
+  return (
+    <TouchableOpacity
+      accessibilityRole="button"
+      accessibilityLabel={`${title}, updated ${when}`}
+      onPress={() =>
+        router.push({ pathname: "/offline/view", params: { host: item.host, id: item.id } })
+      }
+      style={{ padding: 14, borderBottomWidth: 1, borderBottomColor: C.separator }}
+    >
+      <Text style={{ fontWeight: "600", color: C.text }} numberOfLines={1}>
+        {title}
+      </Text>
+      <Text style={{ color: C.muted, fontSize: 12, marginTop: 2 }}>{when}</Text>
+    </TouchableOpacity>
+  );
+});
 
 /** Searchable list of the chats saved on this device. */
 export function ChatList({
@@ -52,10 +80,6 @@ export function ChatList({
       clearTimeout(timer);
     };
   }, [query, refreshKey]);
-
-  const open = useCallback((item: CacheIndexItem) => {
-    router.push({ pathname: "/offline/view", params: { host: item.host, id: item.id } });
-  }, []);
 
   if (!items) return <ActivityIndicator style={{ padding: 40 }} color={C.accent} />;
 
@@ -118,23 +142,8 @@ export function ChatList({
         data={visible}
         keyExtractor={(it) => it.key}
         keyboardShouldPersistTaps="handled"
-        renderItem={({ item }) => {
-          const title = item.title || "Untitled chat";
-          const when = new Date(item.updatedAt).toLocaleString();
-          return (
-            <TouchableOpacity
-              accessibilityRole="button"
-              accessibilityLabel={`${title}, updated ${when}`}
-              onPress={() => open(item)}
-              style={{ padding: 14, borderBottomWidth: 1, borderBottomColor: C.separator }}
-            >
-              <Text style={{ fontWeight: "600", color: C.text }} numberOfLines={1}>
-                {title}
-              </Text>
-              <Text style={{ color: C.muted, fontSize: 12, marginTop: 2 }}>{when}</Text>
-            </TouchableOpacity>
-          );
-        }}
+        renderItem={({ item }) => <Row item={item} />}
+        initialNumToRender={15}
         ListEmptyComponent={
           <Text style={{ color: C.muted, textAlign: "center", padding: 32 }}>
             {query ? "No chats match your search." : emptyText}

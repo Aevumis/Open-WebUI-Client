@@ -120,6 +120,31 @@ it("does nothing in the background after it is released", async () => {
   expect(nativeCalls).toEqual([]);
 });
 
+it("lets the page load before it syncs", async () => {
+  engine.pageLoading();
+  cleanup.push(engine.start());
+  await engine.checkConnection();
+  await new Promise((r) => setTimeout(r, 50));
+  expect(nativeCalls).toEqual([]);
+  openPage();
+  await until("the sync", chatIsSaved);
+});
+
+it("syncs without the page when it fails to load", async () => {
+  engine.pageLoading();
+  cleanup.push(engine.start());
+  await engine.checkConnection();
+  engine.pageDone();
+  await until("the sync", chatIsSaved);
+});
+
+it("saves nothing once its server is removed", async () => {
+  cleanup.push(engine.start());
+  engine.dispose();
+  await engine.syncNow();
+  expect(await getCacheIndex()).toEqual([]);
+});
+
 it("catches up again each time the app is reopened", async () => {
   const stop = engine.start();
   await until("the first sync", chatIsSaved);

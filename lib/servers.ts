@@ -14,6 +14,14 @@ export async function getServers(): Promise<ServerItem[]> {
 
 export async function saveServers(list: ServerItem[]): Promise<void> {
   await setStorageJSON(STORAGE_KEYS.SERVERS_LIST, list);
+  listeners.forEach((fn) => fn());
+}
+
+const listeners = new Set<() => void>();
+
+export function onServersChange(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
 }
 
 export async function getActiveServer(): Promise<ServerItem | null> {
@@ -34,6 +42,8 @@ export async function removeServer(id: string): Promise<void> {
   const host = safeGetHost(target.url);
   // Data is stored per host, so keep it while another entry still points there.
   if (host && !rest.some((s) => safeGetHost(s.url) === host)) {
+    // First, so that nothing is saved again while we delete.
+    forgetEngine(host);
     await endNativeAccess(target.url);
     await clearHostCache(host);
     await clearHostOutbox(host);
@@ -44,7 +54,6 @@ export async function removeServer(id: string): Promise<void> {
       STORAGE_KEYS.syncVersion(host),
       STORAGE_KEYS.swHint(host),
     ]);
-    forgetEngine(host);
   }
   await saveServers(rest);
   if ((await AsyncStorage.getItem(STORAGE_KEYS.SERVERS_ACTIVE)) === id) {

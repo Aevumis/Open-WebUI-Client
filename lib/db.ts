@@ -60,11 +60,18 @@ export function getDb(): Promise<SQLite.SQLiteDatabase> {
  * Runs writes as one transaction. All writers go through here: the connection is shared, so an
  * unrelated write could otherwise land in (and roll back with) someone else's transaction.
  * Not re-entrant, like the mutex it uses.
+ *
+ * @param opts.disposable - For data we can download again. Doesn't wait for the disk, which is much
+ *   faster; a power cut can undo the last few writes, but not damage the database.
  */
-export async function writeTx<T>(fn: (db: SQLite.SQLiteDatabase) => Promise<T>): Promise<T> {
+export async function writeTx<T>(
+  fn: (db: SQLite.SQLiteDatabase) => Promise<T>,
+  opts: { disposable?: boolean } = {}
+): Promise<T> {
   const db = await getDb();
   return withLock("db-write", 0, async () => {
     let result!: T;
+    await db.execAsync(`PRAGMA synchronous = ${opts.disposable ? "NORMAL" : "FULL"};`);
     await db.withTransactionAsync(async () => {
       result = await fn(db);
     });

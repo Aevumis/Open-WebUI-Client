@@ -1,6 +1,8 @@
 import { chatUpdatedAt, searchableText } from "./chat-content";
 import { CACHE_EVICTION_TARGET, CACHE_MAX_SIZE_BYTES } from "./constants";
 import { getDb, writeTx } from "./db";
+import { getErrorMessage } from "./error-utils";
+import { warn as logWarn } from "./log";
 import { ConversationData } from "./types";
 import { safeParseUrl } from "./url-utils";
 
@@ -37,43 +39,46 @@ export async function cacheApiResponse(host: string, entry: CachedEntry, minUpda
   const json = JSON.stringify(entry);
   const updatedAt = Math.max(chatUpdatedAt(entry.data, entry.capturedAt), minUpdatedAt);
 
-  await writeTx(async (db) => {
-    await db.runAsync(
-      `INSERT INTO chats (host, id, title, updated_at, last_access, size, entry)
+  await writeTx(
+    async (db) => {
+      await db.runAsync(
+        `INSERT INTO chats (host, id, title, updated_at, last_access, size, entry)
        VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (host, id) DO UPDATE SET
          title = COALESCE(excluded.title, title), updated_at = excluded.updated_at,
          last_access = excluded.last_access, size = excluded.size, entry = excluded.entry`,
-      [host, id, title, updatedAt, Date.now(), json.length, json]
-    );
-    const row = await db.getFirstAsync<{ rid: number; title: string | null }>(
-      "SELECT rid, title FROM chats WHERE host = ? AND id = ?",
-      [host, id]
-    );
-    if (row) {
-      await db.runAsync("DELETE FROM chats_fts WHERE rowid = ?", [row.rid]);
-      await db.runAsync("INSERT INTO chats_fts (rowid, title, body) VALUES (?, ?, ?)", [
-        row.rid,
-        row.title ?? "",
-        searchableText(entry.data),
-      ]);
-    }
+        [host, id, title, updatedAt, Date.now(), json.length, json]
+      );
+      const row = await db.getFirstAsync<{ rid: number; title: string | null }>(
+        "SELECT rid, title FROM chats WHERE host = ? AND id = ?",
+        [host, id]
+      );
+      if (row) {
+        await db.runAsync("DELETE FROM chats_fts WHERE rowid = ?", [row.rid]);
+        await db.runAsync("INSERT INTO chats_fts (rowid, title, body) VALUES (?, ?, ?)", [
+          row.rid,
+          row.title ?? "",
+          searchableText(entry.data),
+        ]);
+      }
 
-    const total = await db.getFirstAsync<{ size: number | null }>(
-      "SELECT SUM(size) AS size FROM chats"
-    );
-    let size = total?.size ?? 0;
-    if (size <= CACHE_MAX_SIZE_BYTES) return;
-    const oldest = await db.getAllAsync<{ rid: number; size: number }>(
-      "SELECT rid, size FROM chats ORDER BY last_access"
-    );
-    for (const it of oldest) {
-      if (size <= CACHE_MAX_SIZE_BYTES * CACHE_EVICTION_TARGET) break;
-      await db.runAsync("DELETE FROM chats_fts WHERE rowid = ?", [it.rid]);
-      await db.runAsync("DELETE FROM chats WHERE rid = ?", [it.rid]);
-      size -= it.size;
-    }
-  });
+      const total = await db.getFirstAsync<{ size: number | null }>(
+        "SELECT SUM(size) AS size FROM chats"
+      );
+      let size = total?.size ?? 0;
+      if (size <= CACHE_MAX_SIZE_BYTES) return;
+      const oldest = await db.getAllAsync<{ rid: number; size: number }>(
+        "SELECT rid, size FROM chats ORDER BY last_access"
+      );
+      for (const it of oldest) {
+        if (size <= CACHE_MAX_SIZE_BYTES * CACHE_EVICTION_TARGET) break;
+        await db.runAsync("DELETE FROM chats_fts WHERE rowid = ?", [it.rid]);
+        await db.runAsync("DELETE FROM chats WHERE rid = ?", [it.rid]);
+        size -= it.size;
+      }
+    },
+    { disposable: true }
+  );
 }
 
 export async function readCachedEntry(host: string, id: string): Promise<CachedEntry | null> {
@@ -83,13 +88,16 @@ export async function readCachedEntry(host: string, id: string): Promise<CachedE
     [host, id]
   );
   if (!row) return null;
-  await writeTx((tx) =>
-    tx.runAsync("UPDATE chats SET last_access = ? WHERE host = ? AND id = ?", [
-      Date.now(),
-      host,
-      id,
-    ])
-  );
+  // Not awaited: during a sync it would wait for other writes.
+  writeTx(
+    (tx) =>
+      tx.runAsync("UPDATE chats SET last_access = ? WHERE host = ? AND id = ?", [
+        Date.now(),
+        host,
+        id,
+      ]),
+    { disposable: true }
+  ).catch((e) => logWarn("cache", "access time not saved", { error: getErrorMessage(e) }));
   return JSON.parse(row.entry) as CachedEntry;
 }
 

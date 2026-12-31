@@ -7,6 +7,13 @@ While a server is open, the app SHALL sync when the server becomes reachable, wh
 - **WHEN** the server answers again after an outage
 - **THEN** new and changed chats are downloaded
 
+### Requirement: Parallel Downloads
+The app SHALL download several chats at once, up to the server's setting (4 by default), and SHALL wait for the server's page to load first, for at most 10 seconds. When the server says it is overloaded, the app SHALL wait and try that chat once more.
+
+#### Scenario: Many new chats
+- **WHEN** 30 chats are new and the setting is 4
+- **THEN** 4 are downloaded at a time until all are saved
+
 ### Requirement: Honest Sync Result
 The app SHALL report how many chats could not be downloaded and SHALL retry them.
 

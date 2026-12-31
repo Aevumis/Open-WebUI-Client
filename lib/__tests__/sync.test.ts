@@ -1,7 +1,8 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getCacheIndex, readCachedEntry } from "../cache";
 import { resetDbForTests } from "../db";
-import { setSettings } from "../settings";
+import { getSettings, setSettings } from "../settings";
+import { STORAGE_KEYS } from "../storage-keys";
 import { getLastSyncTime, syncServer } from "../sync";
 import { FakeServer } from "./fake-server";
 
@@ -17,7 +18,6 @@ const sync = (opts = {}) => syncServer(BASE, HOST, server.transport(), opts);
 beforeEach(async () => {
   resetDbForTests();
   await AsyncStorage.clear();
-  await setSettings(HOST, { rps: 1000 });
   server = new FakeServer();
 });
 
@@ -66,4 +66,61 @@ it("distinguishes signed out, unreachable and broken servers", async () => {
 it("finishes on an empty account", async () => {
   expect(await sync()).toEqual({ ok: true, downloaded: 0, failed: 0 });
   expect(await getLastSyncTime(HOST)).not.toBeNull();
+});
+
+/** Delays every request, and records how many were under way at once. */
+function slowTransport() {
+  const inner = server.transport();
+  const seen = { now: 0, most: 0 };
+  const request: typeof inner.request = async (path, init) => {
+    seen.most = Math.max(seen.most, ++seen.now);
+    await new Promise((r) => setTimeout(r, 5));
+    return inner.request(path, init).finally(() => seen.now--);
+  };
+  return { api: { ...inner, request }, seen };
+}
+
+it("downloads several chats at once, up to the setting", async () => {
+  for (let i = 0; i < 20; i++) server.addChat(id(i), NOW - i);
+  await setSettings(HOST, { parallel: 3 });
+  const { api, seen } = slowTransport();
+  const progress: number[] = [];
+  const result = await syncServer(BASE, HOST, api, { onProgress: (p) => progress.push(p.done) });
+  expect(result).toEqual({ ok: true, downloaded: 20, failed: 0 });
+  expect(seen.most).toBe(3);
+  expect(progress).toEqual(Array.from({ length: 21 }, (_, i) => i));
+  expect(await getCacheIndex()).toHaveLength(20);
+});
+
+it("tries once more when the server is overloaded", async () => {
+  server.addChat(id(1), NOW);
+  let refusals = 1;
+  server.intercept = (p) =>
+    p.endsWith(id(1)) && refusals-- > 0 ? { status: 429, json: null } : null;
+  expect(await sync()).toEqual({ ok: true, downloaded: 1, failed: 0 });
+});
+
+it("stops all downloads when the session ends, and leaves none running", async () => {
+  for (let i = 0; i < 20; i++) server.addChat(id(i), NOW - i);
+  server.intercept = (p) => {
+    if (p.endsWith(id(5))) server.signedIn = false;
+    return null;
+  };
+  const { api, seen } = slowTransport();
+  expect(await syncServer(BASE, HOST, api)).toMatchObject({ ok: false, reason: "auth" });
+  expect(seen.now).toBe(0);
+  expect(server.log.length).toBeLessThan(15);
+});
+
+it("saves nothing after it is cancelled", async () => {
+  for (let i = 0; i < 5; i++) server.addChat(id(i), NOW - i);
+  await sync({ isCancelled: () => true });
+  expect(await getCacheIndex()).toEqual([]);
+});
+
+it("stays gentle for people who had lowered the old request limit", async () => {
+  await AsyncStorage.setItem(STORAGE_KEYS.serverSettings(HOST), JSON.stringify({ rps: 1 }));
+  expect((await getSettings(HOST)).parallel).toBe(1);
+  await AsyncStorage.setItem(STORAGE_KEYS.serverSettings(HOST), JSON.stringify({ rps: 5 }));
+  expect((await getSettings(HOST)).parallel).toBe(4);
 });

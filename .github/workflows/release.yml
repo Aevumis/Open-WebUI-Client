@@ -172,9 +172,8 @@ jobs:
           fi
           
           echo "Downloading $URL -> $FNAME"
-          if curl -L "$URL" -o "$FNAME"; then
-            echo "Download successful. File size: $(du -h "$FNAME" | cut -f1)"
-            echo "ANDROID_APK=$FNAME" >> $GITHUB_ENV
+          if curl -fL "$URL" -o android-download; then
+            bash scripts/unpack-apks.sh android-download "${FNAME%.apk}" apks
           else
             echo "Download failed"
             exit 1
@@ -297,7 +296,7 @@ jobs:
       - name: 🔐 Checksums
         run: |
           echo "Generating SHA256 checksums"
-          shasum -a 256 "$ANDROID_APK" > SHA256SUMS.txt
+          (cd apks && shasum -a 256 *.apk) > SHA256SUMS.txt
           if [ -n "$IOS_IPA" ] && [ -f "$IOS_IPA" ]; then
             shasum -a 256 "$IOS_IPA" >> SHA256SUMS.txt
           fi
@@ -319,7 +318,10 @@ jobs:
           echo "# Open-WebUI-Client ${VERSION}" > RELEASE_NOTES.md
           echo "" >> RELEASE_NOTES.md
           echo "## Downloads" >> RELEASE_NOTES.md
-          echo "- Android APK: ${ANDROID_APK}" >> RELEASE_NOTES.md
+          echo "- Android: Open-WebUI-Client-${VERSION}-android.apk" >> RELEASE_NOTES.md
+          if [ -f "apks/Open-WebUI-Client-${VERSION}-android-32bit.apk" ]; then
+            echo "- Android on older 32-bit phones, if the other one won't install: Open-WebUI-Client-${VERSION}-android-32bit.apk" >> RELEASE_NOTES.md
+          fi
           if [ -n "$IOS_IPA" ] && [ -f "$IOS_IPA" ]; then
             echo "- iOS IPA (for internal/sideload testing): ${IOS_IPA}" >> RELEASE_NOTES.md
           fi
@@ -351,7 +353,7 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           fail_on_unmatched_files: false
           files: |
-            ${{ env.ANDROID_APK }}
+            apks/*.apk
             ${{ env.IOS_IPA }}
             SHA256SUMS.txt
         env:

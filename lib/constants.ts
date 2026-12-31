@@ -12,6 +12,8 @@ export const PROBE_INTERVAL_OFFLINE = 5000;
 export const SESSION_REFRESH_MIN_AGE_MS = 60 * 1000; // Renewals are rate-limited
 
 // Sync
+export const PAGE_LOAD_GRACE_MS = 10 * 1000; // Sync waits this long for the page to load first
+export const SYNC_BUSY_WAIT_MS = 1000; // Before trying again when the server is overloaded
 export const SYNC_INTERVAL = 5 * 60 * 1000; // Re-sync while a server is open
 export const SYNC_RETRY_INTERVAL = 30 * 1000; // After a failed or partial sync
 
@@ -20,7 +22,8 @@ export const CACHE_MAX_SIZE_BYTES = 100 * 1024 * 1024; // 100MB
 export const CACHE_EVICTION_TARGET = 0.9; // Evict down to 90% of the limit
 
 // Outbox
-export const OUTBOX_POLL_INTERVAL = 5000; // Re-check while messages are waiting
+export const OUTBOX_PARALLEL_CHATS = 4;
+export const OUTBOX_POLL_INTERVAL = 2000; // Re-check while messages are waiting
 export const OUTBOX_MAX_RETRIES = 10; // Then the message is marked failed (never deleted)
 export const OUTBOX_RETRY_BASE_MS = 5000; // Doubles per attempt
 export const OUTBOX_RETRY_MAX_MS = 10 * 60 * 1000;
@@ -29,15 +32,21 @@ export const STALE_REPLY_MS = 10 * 60 * 1000; // An unfinished reply older than 
 
 // Background task
 export const BACKGROUND_INTERVAL_MINUTES = 15; // The shortest the systems allow
+export const BACKGROUND_TASK_LIMIT_MS = 10 * 60 * 1000; // Android stops the job by then
 export const BACKGROUND_SEND_BUDGET_MS = 2 * 60 * 1000;
-export const BACKGROUND_REPLY_POLL_MS = 5000;
+export const BACKGROUND_REPLY_POLL_MS = 2000;
 
 // UI
 export const SEARCH_DEBOUNCE = 300;
 
 // Defaults
 export const DEFAULT_LIMIT_CONVERSATIONS = 30;
-export const DEFAULT_RPS = 5;
+/**
+ * Chats downloaded at once. Android sends at most five requests to one server at a time, and this
+ * leaves one for sending messages and checking the connection.
+ */
+export const DEFAULT_PARALLEL = 4;
+export const MAX_PARALLEL = 10;
 
 export type SyncMode = "main" | "crawler" | "main+fallback";
 

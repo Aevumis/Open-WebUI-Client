@@ -24,8 +24,13 @@
 - [x] 4.3 Share to chat
 - [x] 4.4 Background access on 0.14 through an app session
 
-## 5. Before release
-- [ ] 5.1 New native build, with a provisioning profile for the iOS share extension
-- [ ] 5.2 Test on an iPhone and an Android phone, including an upgrade from rc8
-- [ ] 5.3 Test single sign-on, camera and microphone, and downloads on both
-- [ ] 5.4 Test allowing background access on 0.14, background sending, notification taps and sharing on both
+## 5. Performance and size
+- [x] 5.1 Parallel downloads and sending
+- [x] 5.2 Keep the page open behind the server list, and sync after it has loaded
+- [x] 5.3 Remove unused native libraries, one APK per processor type, code shrinking
+
+## 6. Before release
+- [ ] 6.1 New native build, with a provisioning profile for the iOS share extension
+- [ ] 6.2 Test on an iPhone and an Android phone, including an upgrade from rc8
+- [ ] 6.3 Test single sign-on, camera and microphone, and downloads on both
+- [ ] 6.4 Test allowing background access on 0.14, background sending, notification taps and sharing on both

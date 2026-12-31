@@ -13,6 +13,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - Sync picks up new, changed and pinned chats, and retries downloads that failed
 - Online/offline depends on whether your server answers, not only on the network
 - Works with the cookie sessions of Open WebUI 0.14
+- Servers with an `http://` address work on Android
+- Background sync and sending work on Android, which stopped them halfway while the app wasn't visible
 
 ### Added
 - Connect by typing just the server's address; the last server reopens on launch
@@ -21,6 +23,13 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - Share text and links from other apps to a new chat
 - Queued messages are sent and chats refreshed while the app is closed, with notifications. On Open WebUI 0.14 and later you allow this once
 - Checks on every pull request, including against real Open WebUI servers
+
+### Changed
+- Saving chats is several times faster: they are downloaded in parallel. The setting "Requests per second" is now "Chats to download at once"
+- Queued messages for different chats are sent at the same time
+- The server's page stays open while you look at the server list
+- Saving chats waits until the page has loaded; long saved chats open faster
+- The Android app is much smaller. There is now one APK for recent phones and one for older 32-bit phones
 
 ### Security
 - Tokens are kept in the system's secure storage, and only this server's token is captured

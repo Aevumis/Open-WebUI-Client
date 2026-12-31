@@ -169,6 +169,20 @@ describe("chat requests", () => {
     await flush();
     expect(ofType("cacheResponse")).toHaveLength(1);
   });
+
+  it("hands over a chat again only when it changed, even within the same second", async () => {
+    const open = async (content: string) => {
+      const chat = { history: { messages: { a: { content } } } };
+      network.mockResolvedValue(reply({ id: CHAT, updated_at: 1, chat }));
+      await window.fetch(`/api/v1/chats/${CHAT}`);
+      await flush();
+    };
+    await open("partial");
+    await open("partial");
+    expect(ofType("cacheResponse")).toHaveLength(1);
+    await open("partial, now complete");
+    expect(ofType("cacheResponse")).toHaveLength(2);
+  });
 });
 
 describe("token capture", () => {

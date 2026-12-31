@@ -16,7 +16,8 @@ export interface ChatCompletionRequest {
 
 export interface ServerSettings {
   limitConversations: number;
-  rps: number;
+  /** How many chats to download at once. */
+  parallel: number;
   fullSyncOnLoad: boolean;
 }
 

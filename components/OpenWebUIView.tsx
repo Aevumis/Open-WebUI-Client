@@ -91,6 +91,10 @@ export default function OpenWebUIView({
     pending.current.clear();
   }, []);
   useEffect(() => disconnectPage, [disconnectPage]);
+  useEffect(() => {
+    engine.pageLoading();
+    return () => engine.pageDone();
+  }, [engine]);
 
   const connectPage = useCallback(() => {
     disconnectPage();
@@ -285,6 +289,7 @@ export default function OpenWebUIView({
         inject(downloadScript(downloadUrl, name || "download"));
       }}
       onError={({ nativeEvent }) => {
+        engine.pageDone();
         // Android can start loading the callback before we have answered.
         if (approval?.isCallback(nativeEvent.url)) onApproved(nativeEvent.url);
         else onLoadFailed();
