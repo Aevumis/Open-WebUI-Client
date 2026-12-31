@@ -2,7 +2,7 @@
   "expo": {
     "name": "Open-WebUI-Client",
     "slug": "Open-WebUI-Client",
-    "version": "1.0.1-rc8",
+    "version": "1.0.1-rc15",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "openwebuiclient",
