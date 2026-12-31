@@ -24,6 +24,9 @@ export type PageMessage =
     }
   | { type: "cannotQueue" }
   | { type: "composed" }
+  /** A new chat is open and can take the shared files. */
+  | { type: "filesWanted" }
+  | { type: "filesRefused" }
   | { type: "cacheResponse"; url: string; data: unknown }
   | { type: "downloadBlob"; filename: string; mime: string; base64: string }
   | { type: "downloadFailed"; detail: string }
@@ -52,6 +55,8 @@ const VALID: { [T in PageMessage["type"]]: (m: Record<string, unknown>) => boole
     (!("uiText" in m.body) || isString(m.body.uiText)),
   cannotQueue: () => true,
   composed: () => true,
+  filesWanted: () => true,
+  filesRefused: () => true,
   cacheResponse: (m) => isString(m.url) && isObject(m.data),
   downloadBlob: (m) => isString(m.filename) && isString(m.mime) && isString(m.base64),
   downloadFailed: (m) => isString(m.detail),
@@ -86,6 +91,14 @@ export const setOnlineScript = (v: boolean) => `window.__owui&&window.__owui.set
 export const setDarkScript = (v: boolean) => `window.__owui&&window.__owui.setDark(${v});true;`;
 export const composeScript = (text: string, newChatUrl: string) =>
   `window.__owui&&window.__owui.compose(${js(text)},${js(newChatUrl)});true;`;
+/** Files go in as attach (then wait for filesWanted), fileChunk..., fileEnd for each, filesEnd. */
+export const attachScript = (newChatUrl: string) =>
+  `window.__owui&&window.__owui.attach(${js(newChatUrl)});true;`;
+export const fileChunkScript = (base64: string) =>
+  `window.__owui&&window.__owui.fileChunk(${js(base64)});true;`;
+export const fileEndScript = (name: string, type: string) =>
+  `window.__owui&&window.__owui.fileEnd(${js(name)},${js(type)});true;`;
+export const filesEndScript = () => `window.__owui&&window.__owui.filesEnd();true;`;
 export const downloadScript = (url: string, filename: string) =>
   `window.__owui&&window.__owui.download(${js(url)},${js(filename)});true;`;
 export const savedChatScript = (id: string, data: unknown) =>

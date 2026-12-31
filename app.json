@@ -46,6 +46,7 @@
       "./plugins/local-notifications-only.js",
       "./plugins/android-size.js",
       "./plugins/allow-http.js",
+      "./plugins/camera-app.js",
       "expo-router",
       [
         "expo-splash-screen",
@@ -80,7 +81,8 @@
             "NSExtensionActivationSupportsWebURLWithMaxCount": 1,
             "NSExtensionActivationSupportsWebPageWithMaxCount": 1
           },
-          "androidIntentFilters": ["text/plain"]
+          "androidIntentFilters": ["*/*"],
+          "androidMultiIntentFilters": ["*/*"]
         }
       ]
     ],

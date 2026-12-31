@@ -16,12 +16,13 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - Servers with an `http://` address work on Android
 - Background sync and sending work on Android, which stopped them halfway while the app wasn't visible
 - Closing the app right after opening it no longer signs you out of Open WebUI 0.14 on Android
+- The camera works in chats on Android, and asks for permission when it is first used
 
 ### Added
 - Connect by typing just the server's address; the last server reopens on launch
 - Saved chats are shown when the server can't be reached
-- Outbox screen; search in message text; Android downloads open the share sheet
-- Share text and links from other apps to a new chat
+- Outbox screen; search in message text; downloads are saved to the Downloads folder (on Android 9 and older, and on iOS, they open the share sheet)
+- Share text and links from other apps to a new chat; on Android also images, videos and other files (up to 100 MB each)
 - Queued messages are sent and chats refreshed while the app is closed, with notifications. On Open WebUI 0.14 and later you allow this once
 - Checks on every pull request, including against real Open WebUI servers
 

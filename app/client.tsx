@@ -236,7 +236,7 @@ function Client({
             </Text>
             {share && (
               <Text style={{ color: C.muted }}>
-                The text you shared will be added to a new chat then.
+                What you shared will be added to a new chat then.
               </Text>
             )}
             <PrimaryButton label="Try again" onPress={retry} />

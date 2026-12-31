@@ -1,0 +1,56 @@
+diff --git a/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewModuleImpl.java b/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewModuleImpl.java
+index 951749c..124170c 100644
+--- a/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewModuleImpl.java
++++ b/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewModuleImpl.java
+@@ -50,6 +50,7 @@ public class RNCWebViewModuleImpl implements ActivityEventListener {
+     public static final int PICKER = 1;
+     public static final int PICKER_LEGACY = 3;
+     public static final int FILE_DOWNLOAD_PERMISSION_REQUEST = 1;
++    private static final int CAMERA_PERMISSION_REQUEST = 2;
+ 
+     final private ReactApplicationContext mContext;
+ 
+@@ -262,10 +263,31 @@ public class RNCWebViewModuleImpl implements ActivityEventListener {
+         }
+     }
+ 
++    /** PATCH: without an answer the page can't open another picker. */
++    private void cancelFilePicker() {
++        if (mFilePathCallback != null) mFilePathCallback.onReceiveValue(null);
++        mFilePathCallback = null;
++    }
++
+     public boolean startPhotoPickerIntent(final String[] acceptTypes, final boolean allowMultiple, final ValueCallback<Uri[]> callback, final boolean isCaptureEnabled) {
+         mFilePathCallback = callback;
+         Activity activity = mContext.getCurrentActivity();
+ 
++        // PATCH: the page asked for the camera itself, so ask for the permission it needs.
++        if (isCaptureEnabled && needsCameraPermission()) {
++            getPermissionAwareActivity().requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_PERMISSION_REQUEST, (requestCode, permissions, grantResults) -> {
++                if (requestCode != CAMERA_PERMISSION_REQUEST) return false;
++                if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
++                    startPhotoPickerIntent(acceptTypes, allowMultiple, callback, true);
++                } else {
++                    cancelFilePicker();
++                    Toast.makeText(mContext, "Allow camera access in the app's settings to take photos", Toast.LENGTH_LONG).show();
++                }
++                return true;
++            });
++            return true;
++        }
++
+         ArrayList<Parcelable> extraIntents = new ArrayList<>();
+         Intent photoIntent = null;
+         if (!needsCameraPermission()) {
+@@ -298,9 +320,11 @@ public class RNCWebViewModuleImpl implements ActivityEventListener {
+                 activity.startActivityForResult(chooserIntent, PICKER);
+             } else {
+                 Log.w("RNCWebViewModule", "there is no Activity to handle this Intent");
++                cancelFilePicker();
+             }
+         } else {
+             Log.w("RNCWebViewModule", "there is no Camera permission");
++            cancelFilePicker();
+         }
+ 
+         return true;

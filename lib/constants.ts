@@ -38,6 +38,10 @@ export const BACKGROUND_TASK_LIMIT_MS = 10 * 60 * 1000; // Android stops the job
 export const BACKGROUND_SEND_BUDGET_MS = 2 * 60 * 1000;
 export const BACKGROUND_REPLY_POLL_MS = 2000;
 
+// Files shared from other apps
+export const SHARE_CHUNK_BYTES = 3 * 512 * 1024; // A multiple of 3, so that base64 parts line up
+export const SHARE_MAX_BYTES = 100 * 1024 * 1024;
+
 // UI
 export const SEARCH_DEBOUNCE = 300;
 

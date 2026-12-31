@@ -21,7 +21,7 @@ import { parseTarget } from "../notifications";
 import { enqueue, listOutbox } from "../outbox";
 import { forgetEngine } from "../server-engine";
 import { saveServers } from "../servers";
-import { shareText } from "../share";
+import { shareFiles, shareText } from "../share";
 import { resetSessionsForTests } from "../session";
 import { clearToken, setToken } from "../tokens";
 import { FakeServer } from "./fake-server";
@@ -116,4 +116,18 @@ it("adds the title to a shared page", () => {
   expect(shareText({ text: webUrl, webUrl, meta: { title: "News" } })).toBe(`News\n${webUrl}`);
   expect(shareText({ text: `See ${webUrl}`, webUrl })).toBe(`See ${webUrl}`);
   expect(shareText({ text: null })).toBe("");
+});
+
+it("takes only files it has a copy of", () => {
+  const files = [
+    { path: "file:///cache/shared/1/50% off #1.png", fileName: "50% off #1.png", mimeType: null },
+    { path: "content://other.app/2", fileName: "2.png", mimeType: "image/png" },
+  ];
+  expect(shareFiles(files)).toEqual([
+    {
+      uri: "file:///cache/shared/1/50%25 off %231.png",
+      name: "50% off #1.png",
+      type: "application/octet-stream",
+    },
+  ]);
 });

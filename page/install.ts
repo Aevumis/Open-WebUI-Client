@@ -13,6 +13,11 @@ type PageApi = {
   request(id: string, path: string, method: string, body: string | null, timeoutMs: number): void;
   /** Puts text in the composer of a new chat, without sending it. */
   compose(text: string, newChatUrl: string): void;
+  /** Adds files to the composer of a new chat, without sending them. See attachScript. */
+  attach(newChatUrl: string): void;
+  fileChunk(base64: string): void;
+  fileEnd(name: string, type: string): void;
+  filesEnd(): void;
   /** The app's answer to a savedChat message; null if it has no copy. */
   savedChat(id: string, data: unknown): void;
   /** Hands a file to the app, using the page's session. */
@@ -56,6 +61,7 @@ export function install(config: PageConfig): void {
     setDark,
     savedChat: (id, data) => savedChats.get(id)?.(data),
     compose: (text, newChatUrl) => compose(text, newChatUrl, post),
+    ...fileReceiver(post),
     download: (url, filename) => sendFile(window.fetch(url), filename, post),
     request: (id, path, method, body, timeoutMs) => {
       const controller = new AbortController();
@@ -337,6 +343,50 @@ function compose(text: string, newChatUrl: string, post: (m: PageMessage) => voi
       if (expected === 1) stable = 4;
     }, 50);
   }, 250);
+}
+
+function fileReceiver(
+  post: (m: PageMessage) => void
+): Pick<PageApi, "attach" | "fileChunk" | "fileEnd" | "filesEnd"> {
+  let chunks: BlobPart[] = [];
+  let files: File[] = [];
+  return {
+    attach: (newChatUrl) => {
+      chunks = [];
+      files = [];
+      if (currentChatId()) {
+        // The app asks again once that page is ready.
+        window.location.assign(newChatUrl);
+        return;
+      }
+      let ticks = 0;
+      let ready = 0;
+      const timer = setInterval(() => {
+        // The site clears the composer while it is starting up.
+        ready = readComposer() ? ready + 1 : 0;
+        if (ready < 8 && ++ticks < 480) return;
+        clearInterval(timer);
+        post({ type: ready ? "filesWanted" : "filesRefused" });
+      }, 250);
+    },
+    fileChunk: (base64) => {
+      chunks.push(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
+    },
+    fileEnd: (name, type) => {
+      // The site takes anything pasted as text/plain for text. It knows the file by its extension.
+      files.push(new File(chunks, name, { type: type === "text/plain" ? "" : type }));
+      chunks = [];
+    },
+    filesEnd: () => {
+      const composer = readComposer();
+      const clipboardData = new DataTransfer();
+      files.forEach((f) => clipboardData.items.add(f));
+      files = [];
+      const paste = new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true });
+      const taken = !!composer && !composer.el.dispatchEvent(paste);
+      post({ type: taken ? "composed" : "filesRefused" });
+    },
+  };
 }
 
 function placeCaretAtEnd(el: HTMLElement) {

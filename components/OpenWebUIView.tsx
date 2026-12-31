@@ -7,8 +7,12 @@ import { AppState, useColorScheme } from "react-native";
 import Toast from "react-native-toast-message";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import {
+  attachScript,
   composeScript,
   downloadScript,
+  fileChunkScript,
+  fileEndScript,
+  filesEndScript,
   pageScript,
   parsePageMessage,
   requestScript,
@@ -18,17 +22,17 @@ import {
   type PageMessage,
 } from "../lib/bridge";
 import { cacheApiResponse, readCachedEntry } from "../lib/cache";
-import { NETWORK_TIMEOUT } from "../lib/constants";
+import { NETWORK_TIMEOUT, SHARE_CHUNK_BYTES, SHARE_MAX_BYTES } from "../lib/constants";
 import { getErrorMessage } from "../lib/error-utils";
 import { sanitizeFilename } from "../lib/file-utils";
 import { uuid } from "../lib/ids";
 import { debug as logDebug, warn as logWarn } from "../lib/log";
-import { saveCookies } from "../lib/native-storage";
+import { openDownload, saveCookies, saveToDownloads } from "../lib/native-storage";
 import type { ServerEngine } from "../lib/server-engine";
 import type { SessionRequest } from "../lib/session";
 import { STORAGE_KEYS } from "../lib/storage-keys";
 import { getStorageJSON, setStorageJSON } from "../lib/storage-utils";
-import { setPendingShare, usePendingShare } from "../lib/share";
+import { getPendingShare, setPendingShare, usePendingShare, type SharedFile } from "../lib/share";
 import {
   joinUrl,
   NetworkError,
@@ -77,10 +81,11 @@ export default function OpenWebUIView({
   useEffect(() => inject(setOnlineScript(online)), [inject, online]);
   useEffect(() => inject(setDarkScript(dark)), [inject, dark]);
 
-  // Shared text waits until there is a signed-in page to put it in.
+  // What was shared waits until there is a signed-in page to put it in.
   const share = usePendingShare();
   useEffect(() => {
-    if (share && signedIn) inject(composeScript(share, baseUrl));
+    if (!share || !signedIn) return;
+    inject("text" in share ? composeScript(share.text, baseUrl) : attachScript(baseUrl));
   }, [share, signedIn, inject, baseUrl]);
 
   /** Requests in flight die with the page they were made from. */
@@ -191,8 +196,23 @@ export default function OpenWebUIView({
           });
           break;
         case "composed":
-          setPendingShare(null);
+          finishShare();
           break;
+        case "filesWanted": {
+          const wanted = getPendingShare();
+          if (!wanted || !("files" in wanted)) break;
+          for (const file of wanted.files) {
+            for await (const chunk of readChunks(file)) {
+              if (getPendingShare() !== wanted) return;
+              inject(fileChunkScript(chunk));
+            }
+            inject(fileEndScript(file.name, file.type));
+          }
+          inject(filesEndScript());
+          break;
+        }
+        case "filesRefused":
+          throw new Error("The page didn’t take the files");
         case "cacheResponse":
           await cacheApiResponse(host, {
             url: msg.url,
@@ -204,7 +224,21 @@ export default function OpenWebUIView({
           await WebBrowser.openBrowserAsync(msg.url);
           break;
         case "downloadBlob": {
-          const uri = await downloadPath(msg.filename);
+          const name = sanitizeFilename(msg.filename);
+          const saved = await saveToDownloads(name, msg.mime, msg.base64);
+          if (saved) {
+            Toast.show({
+              type: "success",
+              text1: "Saved to Downloads",
+              text2: `${name}. Tap to open.`,
+              onPress: () =>
+                void openDownload(saved).catch(() =>
+                  Toast.show({ type: "info", text1: "No app can open this file" })
+                ),
+            });
+            break;
+          }
+          const uri = await downloadPath(name);
           await FileSystem.writeAsStringAsync(uri, msg.base64, {
             encoding: FileSystem.EncodingType.Base64,
           });
@@ -239,6 +273,14 @@ export default function OpenWebUIView({
         logWarn("webview", `${msg.type} failed`, { error: getErrorMessage(err) });
         if (msg.type === "downloadBlob" || msg.type === "downloadFailed") {
           Toast.show({ type: "error", text1: "Couldn’t save the file" });
+        }
+        if (msg.type === "filesWanted" || msg.type === "filesRefused") {
+          finishShare();
+          Toast.show({
+            type: "error",
+            text1: "Couldn’t add what you shared",
+            text2: err instanceof TooLargeError ? err.message : undefined,
+          });
         }
       });
     },
@@ -314,9 +356,35 @@ export default function OpenWebUIView({
   );
 }
 
+/** What was shared is in the page now, or can't be; either way our copies are no longer needed. */
+function finishShare() {
+  const share = getPendingShare();
+  setPendingShare(null);
+  if (!share || !("files" in share)) return;
+  for (const { uri } of share.files) {
+    FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
+  }
+}
+
+class TooLargeError extends Error {}
+
+/** In parts, because a long video doesn't fit in memory as one piece of text. */
+async function* readChunks({ uri, name }: SharedFile): AsyncGenerator<string> {
+  const info = await FileSystem.getInfoAsync(uri);
+  if (!info.exists) throw new Error("The shared file is gone");
+  if (info.size > SHARE_MAX_BYTES) throw new TooLargeError(`${name} is larger than 100 MB.`);
+  for (let position = 0; position < info.size; position += SHARE_CHUNK_BYTES) {
+    yield await FileSystem.readAsStringAsync(uri, {
+      encoding: FileSystem.EncodingType.Base64,
+      position,
+      length: SHARE_CHUNK_BYTES,
+    });
+  }
+}
+
 /** Files are handed straight to the share sheet, so the copy we keep can be temporary. */
-async function downloadPath(name: unknown): Promise<string> {
+async function downloadPath(name: string): Promise<string> {
   const dir = `${FileSystem.cacheDirectory}downloads/`;
   await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
-  return dir + encodeURIComponent(sanitizeFilename(name));
+  return dir + encodeURIComponent(name);
 }

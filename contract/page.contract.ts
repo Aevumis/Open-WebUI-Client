@@ -6,7 +6,11 @@ import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
 import { launch, type Browser, type Page } from "puppeteer-core";
 import {
+  attachScript,
   composeScript,
+  fileChunkScript,
+  fileEndScript,
+  filesEndScript,
   pageScript,
   parsePageMessage,
   requestScript,
@@ -158,6 +162,29 @@ test("puts shared text in the composer of a new chat, without sending it", async
   // Some versions keep the unsent draft of the earlier test, which must not be lost either.
   const composed = (await composerText()).replace(/\n+/g, "\n");
   assert.ok([text, `brand new\n${text}`].includes(composed), composed);
+  assert.equal(await page.evaluate(() => location.pathname), "/");
+});
+
+test("adds shared files to a new chat, without sending them", async () => {
+  await page.evaluate(attachScript(BASE));
+  await message("filesWanted");
+  // In two parts, as large files arrive.
+  await page.evaluate(fileChunkScript(Buffer.from("abc").toString("base64")));
+  await page.evaluate(fileChunkScript(Buffer.from("def\n").toString("base64")));
+  await page.evaluate(fileEndScript("shared-notes.txt", "text/plain"));
+  const pixel =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  await page.evaluate(fileChunkScript(pixel));
+  await page.evaluate(fileEndScript("shared.png", "image/png"));
+  await page.evaluate(filesEndScript());
+  await message("composed");
+  await page.waitForFunction(() => document.body.innerText.includes("shared-notes.txt"));
+  await until("the uploaded files", async () => {
+    const { json } = await request("GET", "/api/v1/files/?content=false");
+    const names = JSON.stringify(json);
+    return names.includes("shared-notes.txt") && names.includes('"size":7');
+  });
+  await page.waitForSelector("form img, #message-input-container img", { timeout: 10000 });
   assert.equal(await page.evaluate(() => location.pathname), "/");
 });
 

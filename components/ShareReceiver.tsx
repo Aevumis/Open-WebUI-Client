@@ -4,18 +4,24 @@ import { useEffect } from "react";
 import Toast from "react-native-toast-message";
 import { migrateLegacyData } from "../lib/migrate";
 import { getActiveServer } from "../lib/servers";
-import { setPendingShare, shareText } from "../lib/share";
+import { setPendingShare, shareFiles, shareText } from "../lib/share";
 
-/** Takes text shared from other apps to a new chat on the last used server. */
+/** Takes text and files shared from other apps to a new chat on the last used server. */
 export function ShareReceiver() {
   const { hasShareIntent, shareIntent, resetShareIntent } = useShareIntent();
 
   useEffect(() => {
     if (!hasShareIntent) return;
     const text = shareText(shareIntent);
+    const files = shareFiles(shareIntent.files ?? []);
+    const unreadable = !!shareIntent.files && !files.length;
     resetShareIntent();
-    if (!text) return;
-    setPendingShare(text);
+    if (unreadable) {
+      Toast.show({ type: "error", text1: "Couldn’t read the shared file" });
+      return;
+    }
+    if (!files.length && !text) return;
+    setPendingShare(files.length ? { files } : { text });
     void (async () => {
       await migrateLegacyData();
       const server = await getActiveServer();
@@ -24,7 +30,7 @@ export function ShareReceiver() {
         Toast.show({
           type: "info",
           text1: "Connect to a server first",
-          text2: "The shared text will be added to a new chat.",
+          text2: "What you shared will be added to a new chat.",
         });
       }
     })();

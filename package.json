@@ -26,6 +26,7 @@
     "credentials": "eas credentials",
     "credentials:android": "eas credentials --platform android",
     "prepare": "husky",
+    "postinstall": "patch-package",
     "typecheck": "tsc --noEmit",
     "build:page": "node scripts/build-page-script.js"
   },
@@ -80,6 +81,7 @@
     "jest-environment-jsdom": "^29.7.0",
     "jest-expo": "~54.0.17",
     "lint-staged": "^16.2.7",
+    "patch-package": "^8.0.1",
     "prettier": "^3.7.4",
     "puppeteer-core": "^26.3.0",
     "react-test-renderer": "19.0.0",

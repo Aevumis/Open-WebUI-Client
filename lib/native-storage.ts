@@ -7,6 +7,8 @@ const native = requireOptionalNativeModule<{
   contain(data: Uint8Array[], needle: string): Promise<boolean[]>;
   deleteOldTempFiles(maxAgeMs: number): Promise<number>;
   saveCookies(): Promise<void>;
+  saveToDownloads(name: string, type: string, base64: string): Promise<string | null>;
+  openDownload(uri: string): Promise<void>;
 }>("AppStorage");
 
 export type Packed = string | Uint8Array;
@@ -39,6 +41,16 @@ export async function contain(data: Packed[], needle: string): Promise<boolean[]
  */
 export async function saveCookies(): Promise<void> {
   await native?.saveCookies();
+}
+
+/** Returns where the file is, or null where the system doesn't let apps save there. */
+export async function saveToDownloads(name: string, type: string, base64: string) {
+  return (await native?.saveToDownloads(name, type, base64)) ?? null;
+}
+
+/** Opens a file from saveToDownloads. Rejects if no app can. */
+export async function openDownload(uri: string): Promise<void> {
+  await native?.openDownload(uri);
 }
 
 /** Deletes shared downloads and photos taken for uploads, once they are old enough to be done with. */

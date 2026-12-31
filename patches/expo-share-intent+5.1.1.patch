@@ -1,0 +1,129 @@
+diff --git a/node_modules/expo-share-intent/android/src/main/java/expo/modules/shareintent/ExpoShareIntentModule.kt b/node_modules/expo-share-intent/android/src/main/java/expo/modules/shareintent/ExpoShareIntentModule.kt
+index 0153c89..d8333d6 100644
+--- a/node_modules/expo-share-intent/android/src/main/java/expo/modules/shareintent/ExpoShareIntentModule.kt
++++ b/node_modules/expo-share-intent/android/src/main/java/expo/modules/shareintent/ExpoShareIntentModule.kt
+@@ -32,6 +32,8 @@ import expo.modules.kotlin.modules.ModuleDefinition
+ import java.io.File
+ import java.io.FileOutputStream
+ import java.util.Date
++import java.util.UUID
++import kotlin.concurrent.thread
+ 
+ 
+ class ExpoShareIntentModule : Module() {
+@@ -67,17 +69,20 @@ class ExpoShareIntentModule : Module() {
+                 )
+             }
+             val queryResult: Cursor = resolver.query(uri, null, null, null, null)!!
+-            queryResult.moveToFirst()
+-            val fileName = queryResult.getString(queryResult.getColumnIndex(OpenableColumns.DISPLAY_NAME))
+-            val fileSize = queryResult.getString(queryResult.getColumnIndex(OpenableColumns.SIZE))
++            // PATCH: not every app answers with a row, or with these columns.
++            val hasRow = queryResult.moveToFirst()
++            fun column(name: String) = queryResult.getColumnIndex(name).takeIf { hasRow && it >= 0 }?.let { queryResult.getString(it) }
++            val fileName = column(OpenableColumns.DISPLAY_NAME)
++            val fileSize = column(OpenableColumns.SIZE)
+             queryResult.close()
+ 
+-            val mimeType = resolver.getType(uri)!!
++            val mimeType = resolver.getType(uri) ?: "application/octet-stream"
+ 
+             var mediaWidth: String? = null;
+             var mediaHeight: String? = null;
+             var mediaDuration: String? = null;
+-            if (mimeType.startsWith("image/")) {
++            // PATCH: width and height are not used by this app, and reading them can throw.
++            if (false && mimeType.startsWith("image/")) {
+                 val options = BitmapFactory.Options().apply {
+                     inJustDecodeBounds = true
+                 }
+@@ -85,7 +90,7 @@ class ExpoShareIntentModule : Module() {
+                 mediaHeight = options.outHeight.toString()
+                 mediaWidth = options.outWidth.toString()
+             }
+-            if (mimeType.startsWith("video/")) {
++            if (false && mimeType.startsWith("video/")) {
+                 val retriever = MediaMetadataRetriever()
+                 retriever.setDataSource(instance?.getAbsolutePath(uri))
+                 mediaWidth = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toInt().toString() ?: null
+@@ -122,7 +127,8 @@ class ExpoShareIntentModule : Module() {
+                 return
+             }
+             if (intent.type == null) return
+-            if (intent.type!!.startsWith("text/plain")) {
++            // PATCH: a shared text file has the same type as shared text.
++            if (intent.type!!.startsWith("text/plain") && !intent.hasExtra(Intent.EXTRA_STREAM)) {
+                 // text / urls
+                 if (intent.action == Intent.ACTION_SEND) {
+                     notifyShareIntent(mapOf(
+@@ -137,12 +143,14 @@ class ExpoShareIntentModule : Module() {
+                 } else {
+                     notifyError("Invalid action for text sharing: " + intent.action)
+                 }
+-            } else {
++            } else thread {
++              // PATCH: copying can take long, and what the other app sent can be anything.
++              try {
+                 // files / medias
+                 if (intent.action == Intent.ACTION_SEND) {
+                     val uri = intent.parcelable<Uri>(Intent.EXTRA_STREAM);
+                     if (uri != null) {
+-                        notifyShareIntent(mapOf( "files" to arrayOf(getFileInfo(uri), "type" to "file")))
++                        notifyShareIntent(mapOf( "files" to listOf(getFileInfo(uri)), "type" to "file"))
+                     } else {
+                         notifyError("empty uri for file sharing: " + intent.action)
+                     }
+@@ -156,6 +164,10 @@ class ExpoShareIntentModule : Module() {
+                 } else {
+                     notifyError("Invalid action for file sharing: " + intent.action)
+                 }
++              } catch (e: Exception) {
++                  Log.w("ExpoShareIntent", "Can't read the shared files", e)
++                  notifyShareIntent(mapOf("files" to emptyList<Any>(), "type" to "file"))
++              }
+             }
+         }
+ 
+@@ -218,6 +230,10 @@ class ExpoShareIntentModule : Module() {
+      * @author paulburke
+      */
+     fun getAbsolutePath(uri: Uri): String? {
++        // PATCH: always a copy. Other paths can't be read without storage permission, or could be
++        // made to point at this app's own files.
++        if (uri.scheme != "content" || uri.authority?.startsWith(context.packageName) == true) return null
++        if (true) return getDataColumn(uri, null, null)
+         try {
+             // DocumentProvider
+             if (DocumentsContract.isDocumentUri(context, uri)) {
+@@ -282,6 +298,13 @@ class ExpoShareIntentModule : Module() {
+      * @param selectionArgs (Optional) Selection arguments used in the query.
+      * @return The value of the _data column, which is typically a file path.
+      */
++    private fun sharedDir() = File(context.cacheDir, "shared/${UUID.randomUUID()}").apply { mkdirs() }
++
++    /** PATCH: the other app chooses the name, which must not lead out of the folder. */
++    private fun safeName(name: String?) =
++        name?.substringAfterLast('/')?.replace(Regex("[\\x00-\\x1F\\\\:]"), "_")?.takeLast(150)
++            ?.takeUnless { it.isBlank() || it == "." || it == ".." } ?: "file"
++
+     private fun getDataColumn(uri: Uri, selection: String?,
+                               selectionArgs: Array<String>?): String? {
+         val resolver: ContentResolver? = instance?.currentActivity?.contentResolver
+@@ -301,7 +324,7 @@ class ExpoShareIntentModule : Module() {
+                     val columnIndex = cursor.getColumnIndexOrThrow(column)
+                     val fileName = cursor.getString(columnIndex)
+                     Log.i("FileDirectory", "File name: $fileName")
+-                    targetFile = File(context.cacheDir, fileName)
++                    targetFile = File(sharedDir(), safeName(fileName))
+                 }
+             } finally {
+                 cursor?.close()
+@@ -317,7 +340,7 @@ class ExpoShareIntentModule : Module() {
+                     }
+                 }
+                 val type = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
+-                targetFile = File(context.cacheDir, "${prefix}_${Date().time}.$type")
++                targetFile = File(sharedDir(), "${prefix}_${Date().time}.${type ?: "bin"}")
+             }
+ 
+             resolver.openInputStream(uri)?.use { input ->

@@ -9,6 +9,8 @@ const modules = {
       data.map((d) => zlib.inflateSync(d).toString().toLowerCase().includes(needle)),
     deleteOldTempFiles: async () => 0,
     saveCookies: async () => {},
+    saveToDownloads: async () => null,
+    openDownload: async () => {},
   },
 };
 
