@@ -97,7 +97,10 @@ function watchSession(post: (m: PageMessage) => void) {
   const startedAt = Date.now();
   let last: "ready" | "signedOut" | null = null;
   setInterval(() => {
-    const signedOut = /^\/auth\/?$/.test(window.location.pathname);
+    const { pathname } = window.location;
+    // Pages such as the approval of this app's session say nothing about the state.
+    if (/\/auth\/./.test(pathname)) return;
+    const signedOut = /\/auth\/?$/.test(pathname);
     const showsApp = !!document.querySelector("#chat-input, #sidebar");
     // Pages without either, such as a shared chat, count after a while.
     const now = signedOut
@@ -206,6 +209,7 @@ function installFetch(host: string, post: (m: PageMessage) => void, appRequests:
       throw e;
     }
 
+    if (own && res.ok && own.pathname === "/api/v1/auths/signout") post({ type: "userSignedOut" });
     if (own && res.ok && /^\/api\/v1\/chats\/[0-9a-fA-F-]+$/.test(own.pathname)) {
       const href = own.origin + own.pathname;
       res

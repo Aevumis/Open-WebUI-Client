@@ -35,13 +35,13 @@ screens ── useEngineState ──> ServerEngine (one per server)
 WebView page (page/install.ts) ── bridge.ts ──> OpenWebUIView ──> engine
 ```
 
-**Sessions.** Before 0.14, Open WebUI exposes a token to its page; we capture it, keep it in secure storage and make requests natively. From 0.14 the session is a cookie that the page itself renews and that can't be read, so requests run inside the page. If a token is rejected, the engine tries the page before asking for a sign-in.
+**Sessions.** Before 0.14, Open WebUI exposes a token to its page; we capture it, keep it in secure storage and make requests natively. From 0.14 the session is a cookie that the page itself renews and that can't be read, so requests run inside the page, unless the user has allowed the app its own session (`lib/session.ts`). If a token is rejected, the engine tries the page before asking for a sign-in.
 
 **Sending a queued message.** `send.ts` reads the chat, adds the message after its latest reply, and starts a completion that the server saves by itself. The message and reply ids are chosen when it is queued. If a response is lost, the next attempt sees whether the reply exists instead of sending again. From 0.9 the server stores the message; before that we update the chat first.
 
 **The page script.** It is TypeScript, compiled to a string by `npm run build:page` (CI checks that it is current). Messages from the page carry a random value per WebView and are validated in `bridge.ts`. It depends on Open WebUI's markup (`#chat-input`, `#send-message-button`), which the contract tests cover.
 
-**In the background.** The system runs `lib/background.ts` now and then while the app is closed. No page is loaded then, so it only covers servers we hold a token for.
+**In the background.** The system runs `lib/background.ts` now and then while the app is closed. No page is loaded then, so it only covers servers with a captured token or an app session.
 
 ## Conventions
 

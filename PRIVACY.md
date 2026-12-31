@@ -16,6 +16,7 @@ This project, "Open WebUI Client", is an open-source mobile application. We care
 
 ## What is sent over the network
 
+- If you allow it to work while closed, the app gets its own session on your server, listed there under your account. It ends when you turn this off, sign out or remove the server.
 - When you connect to an Open WebUI instance, data is exchanged directly between your device and that server (which you choose and control). This includes requests initiated by you within the app/WebView.
 - Offline messages are queued on-device and sent to your chosen server once connectivity resumes. For servers that support it, this and refreshing saved chats can also happen while the app is closed.
 - Notifications are created on your device, not sent through a push service, and don't contain chat text.

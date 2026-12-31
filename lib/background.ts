@@ -6,14 +6,14 @@ import { notify } from "./notifications";
 import { listOutbox } from "./outbox";
 import { isReplyFinished } from "./send";
 import { getEngine, type ServerEngine } from "./server-engine";
+import { hasNativeAccess } from "./session";
 import { getServers } from "./servers";
-import { getToken } from "./tokens";
 import { getTransport } from "./transport";
 import { ServerItem } from "./types";
 
 /**
- * Sends queued messages and refreshes saved chats for every server. Only possible where we hold a
- * token: from Open WebUI 0.14 the session lives in the web page, which doesn't run now.
+ * Sends queued messages and refreshes saved chats for every server we can reach without its web
+ * page, which doesn't run now. From Open WebUI 0.14 the user has to allow that first.
  */
 export async function runInBackground(): Promise<void> {
   await migrateLegacyData();
@@ -22,7 +22,7 @@ export async function runInBackground(): Promise<void> {
     const engine = getEngine(server.url);
     if (!engine || seen.has(engine.host)) continue;
     seen.add(engine.host);
-    if (!(await getToken(engine.host))) continue;
+    if (!(await hasNativeAccess(engine.host))) continue;
     try {
       await engine.checkConnection();
       if (engine.getState().connection !== "online") continue;

@@ -12,6 +12,7 @@ import {
   requestScript,
   setOnlineScript,
 } from "../lib/bridge";
+import { plainFetch } from "./plain-fetch";
 
 const BASE = process.env.OWUI_URL!;
 const HOST = new URL(BASE).host;
@@ -33,6 +34,7 @@ async function until<T>(what: string, fn: () => T | Promise<T>): Promise<NonNull
   }
   throw new Error(`Timed out waiting for ${what}. Got: ${JSON.stringify(messages).slice(0, 800)}`);
 }
+const ofTypes = (...types: string[]) => messages.filter((m) => types.includes(m.type));
 const message = (type: string) => until(type, () => messages.find((m) => m.type === type));
 
 let nextId = 0;
@@ -157,4 +159,50 @@ test("puts shared text in the composer of a new chat, without sending it", async
   const composed = (await composerText()).replace(/\n+/g, "\n");
   assert.ok([text, `brand new\n${text}`].includes(composed), composed);
   assert.equal(await page.evaluate(() => location.pathname), "/");
+});
+
+test("lets the user approve the app on the site's own page", async (t) => {
+  const { features } = await (await fetch(`${BASE}/api/config`)).json();
+  if (!features.auth_sessions) return t.skip("not offered by this version");
+  const state = "s".repeat(43);
+  const callback = "http://127.0.0.1:47213/callback";
+  const res = await plainFetch(`${BASE}/api/v1/auths/sessions/requests`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      name: "Contract test",
+      redirect_uri: callback,
+      state,
+      code_challenge: "c".repeat(43),
+    }),
+  });
+  const { session_id } = JSON.parse(await res.text());
+  // The WebView stops this navigation in the same way.
+  let redirect = "";
+  await page.setRequestInterception(true);
+  page.on("request", (r) => {
+    if (!r.url().startsWith(callback)) return void r.continue();
+    redirect = r.url();
+    void r.abort();
+  });
+  await page.goto(`${BASE}/auth/sessions/${session_id}`);
+  await until("the app's name", () =>
+    page.evaluate(() => document.body.innerText.includes("Contract test"))
+  );
+  assert.equal(redirect, "", "must wait for the user");
+  await page.evaluate(() => {
+    const buttons = [...document.querySelectorAll("button")];
+    const names = buttons.map((b) => b.innerText.trim());
+    const button = buttons.find((b) =>
+      /^(confirm|continue|allow|approve|sign in)/i.test(b.innerText.trim())
+    );
+    if (!button) throw new Error(`Buttons: ${names.join(", ")}`);
+    button.click();
+  });
+  await until("the redirect", () => redirect);
+  const params = new URL(redirect).searchParams;
+  assert.equal(params.get("state"), state);
+  assert.ok(params.get("code"));
+  // This page must not be mistaken for a signed-in or signed-out one.
+  assert.deepEqual(ofTypes("ready", "signedOut"), []);
 });

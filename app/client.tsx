@@ -1,6 +1,6 @@
 import * as Haptics from "expo-haptics";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, AppState, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import Toast from "react-native-toast-message";
@@ -8,6 +8,8 @@ import { ChatList } from "../components/ChatList";
 import OpenWebUIView from "../components/OpenWebUIView";
 import { LinkButton, PrimaryButton } from "../components/ui";
 import { useEngineState } from "../hooks/useServerEngine";
+import { getErrorMessage } from "../lib/error-utils";
+import type { SessionRequest } from "../lib/session";
 import { getEngine, type EngineState, type ServerEngine } from "../lib/server-engine";
 import { getServers } from "../lib/servers";
 import { usePendingShare } from "../lib/share";
@@ -15,7 +17,12 @@ import { useTheme } from "../lib/theme";
 import { ServerItem } from "../lib/types";
 
 export default function ClientScreen() {
-  const { id, chat } = useLocalSearchParams<{ id: string; chat?: string }>();
+  const { id, chat, background } = useLocalSearchParams<{
+    id: string;
+    chat?: string;
+    /** Set to start allowing background access right away. */
+    background?: string;
+  }>();
   const C = useTheme();
   const [server, setServer] = useState<ServerItem | null>(null);
 
@@ -31,7 +38,13 @@ export default function ClientScreen() {
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: C.bg }} edges={["top", "bottom"]}>
       {server && engine ? (
-        <Client key={server.id} server={server} engine={engine} chatId={chat} />
+        <Client
+          key={server.id}
+          server={server}
+          engine={engine}
+          chatId={chat}
+          startApproval={!!background}
+        />
       ) : (
         <ActivityIndicator style={{ flex: 1 }} color={C.accent} />
       )}
@@ -43,10 +56,12 @@ function Client({
   server,
   engine,
   chatId,
+  startApproval,
 }: {
   server: ServerItem;
   engine: ServerEngine;
   chatId?: string;
+  startApproval: boolean;
 }) {
   const C = useTheme();
   const state = useEngineState(engine)!;
@@ -118,6 +133,39 @@ function Client({
     }
   }, [connection]);
 
+  const [approval, setApproval] = useState<SessionRequest | null>(null);
+  const requestApproval = useCallback(async () => {
+    try {
+      setApproval(await engine.requestBackground());
+    } catch (e) {
+      Toast.show({ type: "error", text1: "Couldn’t start", text2: getErrorMessage(e) });
+    }
+  }, [engine]);
+  useEffect(() => {
+    if (!startApproval) return;
+    router.setParams({ background: undefined });
+    void requestApproval();
+  }, [startApproval, requestApproval]);
+
+  const finishing = useRef(false);
+  const onApproved = async (callbackUrl: string) => {
+    if (!approval || finishing.current) return;
+    finishing.current = true;
+    try {
+      await approval.finish(callbackUrl);
+      Toast.show({
+        type: "success",
+        text1: "Background sync is on",
+        text2: "You can turn it off in the server’s settings.",
+      });
+    } catch (e) {
+      Toast.show({ type: "error", text1: "Couldn’t turn it on", text2: getErrorMessage(e) });
+    } finally {
+      finishing.current = false;
+      setApproval(null);
+    }
+  };
+
   const share = usePendingShare();
   const queued = state.pending + state.failed;
   return (
@@ -152,6 +200,17 @@ function Client({
           onPress={() => router.push("/offline")}
         />
       </View>
+      {!loadFailed && approval && (
+        <Notice text="Confirm below to let this app sync and send while it’s closed.">
+          <LinkButton label="Cancel" onPress={() => setApproval(null)} />
+        </Notice>
+      )}
+      {!loadFailed && !approval && state.offerBackground && (
+        <Notice text="Send queued messages and save chats while the app is closed?">
+          <LinkButton label="Not now" onPress={() => void engine.declineBackground()} />
+          <LinkButton label="Turn on" onPress={() => void requestApproval()} />
+        </Notice>
+      )}
       {loadFailed ? (
         <View style={{ flex: 1 }}>
           <View style={{ padding: 16, gap: 12, backgroundColor: C.card }}>
@@ -173,11 +232,31 @@ function Client({
           key={attempt}
           engine={engine}
           chatId={chatId}
+          approval={approval}
+          onApproved={(url) => void onApproved(url)}
           online={connection !== "offline"}
           onLoadFailed={onLoadFailed}
         />
       )}
     </>
+  );
+}
+
+function Notice({ text, children }: { text: string; children: React.ReactNode }) {
+  const C = useTheme();
+  return (
+    <View
+      accessibilityLiveRegion="polite"
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        paddingLeft: 12,
+        backgroundColor: C.card,
+      }}
+    >
+      <Text style={{ flex: 1, color: C.text, fontSize: 13 }}>{text}</Text>
+      {children}
+    </View>
   );
 }
 

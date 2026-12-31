@@ -9,6 +9,8 @@ export const PROBE_TIMEOUT = 5000; // "Is the server there?" check
 export const PROBE_INTERVAL_ONLINE = 30000;
 export const PROBE_INTERVAL_OFFLINE = 5000;
 
+export const SESSION_REFRESH_MIN_AGE_MS = 60 * 1000; // Renewals are rate-limited
+
 // Sync
 export const SYNC_INTERVAL = 5 * 60 * 1000; // Re-sync while a server is open
 export const SYNC_RETRY_INTERVAL = 30 * 1000; // After a failed or partial sync

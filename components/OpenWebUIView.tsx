@@ -23,6 +23,7 @@ import { sanitizeFilename } from "../lib/file-utils";
 import { uuid } from "../lib/ids";
 import { debug as logDebug, warn as logWarn } from "../lib/log";
 import type { ServerEngine } from "../lib/server-engine";
+import type { SessionRequest } from "../lib/session";
 import { STORAGE_KEYS } from "../lib/storage-keys";
 import { getStorageJSON, setStorageJSON } from "../lib/storage-utils";
 import { setPendingShare, usePendingShare } from "../lib/share";
@@ -44,12 +45,17 @@ export default function OpenWebUIView({
   engine,
   online,
   chatId,
+  approval,
+  onApproved,
   onLoadFailed,
 }: {
   engine: ServerEngine;
   online: boolean;
   /** Opens this chat instead of a new one. */
   chatId?: string;
+  /** Shows the server's page to approve this app's own session. */
+  approval?: SessionRequest | null;
+  onApproved: (callbackUrl: string) => void;
   onLoadFailed: () => void;
 }) {
   const { baseUrl, host } = engine;
@@ -128,7 +134,10 @@ export default function OpenWebUIView({
         case "signedOut":
           setSignedIn(false);
           disconnectPage();
-          engine.signedOut();
+          await engine.pageSignedOut();
+          break;
+        case "userSignedOut":
+          await engine.userSignedOut();
           break;
         case "log":
           logDebug("webview", msg.event, msg.detail);
@@ -226,7 +235,9 @@ export default function OpenWebUIView({
   return (
     <WebView
       ref={webref}
-      source={{ uri: chatId ? joinUrl(baseUrl, `/c/${chatId}`) : baseUrl }}
+      source={{
+        uri: approval?.approvalUrl ?? (chatId ? joinUrl(baseUrl, `/c/${chatId}`) : baseUrl),
+      }}
       setSupportMultipleWindows={false}
       sharedCookiesEnabled
       thirdPartyCookiesEnabled
@@ -249,6 +260,10 @@ export default function OpenWebUIView({
         if (!e.nativeEvent.url.includes("#")) disconnectPage();
       }}
       onShouldStartLoadWithRequest={(req) => {
+        if (approval?.isCallback(req.url)) {
+          onApproved(req.url);
+          return false;
+        }
         // Embedded content, such as a video in a chat, stays where it is.
         if (req.isTopFrame === false) return true;
         const url = safeParseUrl(req.url);
@@ -269,7 +284,11 @@ export default function OpenWebUIView({
         const name = safeParseUrl(downloadUrl)?.pathname.split("/").pop();
         inject(downloadScript(downloadUrl, name || "download"));
       }}
-      onError={onLoadFailed}
+      onError={({ nativeEvent }) => {
+        // Android can start loading the callback before we have answered.
+        if (approval?.isCallback(nativeEvent.url)) onApproved(nativeEvent.url);
+        else onLoadFailed();
+      }}
       onHttpError={({ nativeEvent }) => {
         if (nativeEvent.statusCode >= 502 && safeParseUrl(nativeEvent.url)?.host === host) {
           onLoadFailed();

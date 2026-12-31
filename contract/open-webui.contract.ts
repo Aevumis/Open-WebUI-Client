@@ -2,19 +2,45 @@
  * Runs our sync and send code against a real Open WebUI server.
  * Start one with: scripts/contract-test.sh <version>
  */
+import * as SecureStore from "expo-secure-store";
 import { getCacheIndex, readCachedEntry } from "../lib/cache";
 import { messagePath } from "../lib/chat-content";
 import { enqueue, drain, listOutbox } from "../lib/outbox";
 import { probeServer } from "../lib/reachability";
 import { setSettings } from "../lib/settings";
 import { syncServer } from "../lib/sync";
-import { nativeTransport, type Transport } from "../lib/transport";
+import { getTransport, nativeTransport, type Transport } from "../lib/transport";
+import {
+  endNativeAccess,
+  getAccessToken,
+  hasSession,
+  requestSession,
+  resetSessionsForTests,
+  supportsAppSessions,
+} from "../lib/session";
+import { plainFetch } from "./plain-fetch";
 
 const BASE = process.env.OWUI_URL!;
 const HOST = new URL(BASE).host;
 const MODEL = "stub-model";
 
+const nodeFetch = global.fetch;
+global.fetch = plainFetch as typeof fetch;
+
 let api: Transport;
+/** Set on servers that offer sessions to apps (0.14 and later). */
+let page: Transport | null = null;
+
+/** What the approval page does when the user confirms. */
+async function approve(as: Transport) {
+  const request = await requestSession(BASE);
+  const id = request.approvalUrl.split("/").pop();
+  const path = `/api/v1/auths/sessions/${id}/authorize?confirm=true`;
+  const { json } = await as.request(path, { method: "POST" });
+  const callback = (json as { redirect_uri: string }).redirect_uri;
+  expect(request.isCallback(callback)).toBe(true);
+  return { request, callback };
+}
 const call = async (method: "GET" | "POST", path: string, body?: unknown) => {
   const r = await api.request(path, { method, body });
   if (r.status !== 200) throw new Error(`${method} ${path}: ${r.status} ${JSON.stringify(r.json)}`);
@@ -48,7 +74,7 @@ function browser(): Transport {
   return {
     kind: "page",
     request: async (path, { method = "GET", body } = {}) => {
-      const res = await fetch(BASE + path, {
+      const res = await nodeFetch(BASE + path, {
         method,
         headers: {
           "content-type": "application/json",
@@ -68,13 +94,21 @@ function browser(): Transport {
 }
 
 beforeAll(async () => {
-  const page = browser();
+  const site = browser();
   const credentials = { name: "Test", email: "test@example.com", password: "Contract-test-1" };
-  const res = await page.request("/api/v1/auths/signup", { method: "POST", body: credentials });
+  const res = await site.request("/api/v1/auths/signup", { method: "POST", body: credentials });
   if (res.status !== 200) throw new Error(`Signup: ${res.status} ${JSON.stringify(res.json)}`);
-  // Use the same route as the app: the token if the site exposes one, else the page's cookies.
+  // Use the same route as the app: the token if the site exposes one, else a session of our own.
   const { token } = res.json as { token?: string };
-  api = token ? nativeTransport(BASE, token) : page;
+  if (token) api = nativeTransport(BASE, token);
+  else {
+    page = site;
+    expect(await supportsAppSessions(BASE)).toBe(true);
+    const { request, callback } = await approve(site);
+    await request.finish(callback);
+    api = (await getTransport(BASE))!;
+    expect(api.kind).toBe("native");
+  }
   await until("the stub model", async () =>
     (await call("GET", "/api/models")).data.some((m: any) => m.id === MODEL)
   );
@@ -161,4 +195,68 @@ it("syncs new and changed chats, including pinned ones", async () => {
 it("reports an invalid session", async () => {
   const bad = nativeTransport(BASE, "not-a-token");
   expect(await syncServer(BASE, HOST, bad)).toMatchObject({ ok: false, reason: "auth" });
+});
+
+describe("the app's own session", () => {
+  const KEY = `session.${HOST.replace(":", "_3a_")}`;
+  const read = async () => JSON.parse((await SecureStore.getItemAsync(KEY))!);
+  /** As after a restart, with the access token expired. */
+  const expire = async (changes = {}) => {
+    await SecureStore.setItemAsync(
+      KEY,
+      JSON.stringify({
+        ...(await read()),
+        access: "x",
+        accessExpiresAt: 1,
+        renewedAt: 0,
+        ...changes,
+      })
+    );
+    resetSessionsForTests();
+  };
+  const works = async () => (await api.request("/api/v1/auths/")).status === 200;
+
+  it("is renewed when it expires, once for simultaneous requests", async () => {
+    if (!page) return;
+    const before = await read();
+    await expire();
+    expect(await Promise.all([works(), works(), works()])).toEqual([true, true, true]);
+    expect((await read()).refresh).not.toBe(before.refresh);
+    await expire();
+    expect(await works()).toBe(true);
+  });
+
+  it("survives a lost renewal response, even across a restart", async () => {
+    if (!page) return;
+    await expire();
+    global.fetch = (async (...args: Parameters<typeof plainFetch>) => {
+      await plainFetch(...args);
+      throw new TypeError("lost");
+    }) as any;
+    await expect(getAccessToken(BASE)).rejects.toThrow("lost");
+    global.fetch = plainFetch as typeof fetch;
+    resetSessionsForTests();
+    expect(await works()).toBe(true);
+  });
+
+  it("refuses an answer to another request", async () => {
+    if (!page) return;
+    const { request, callback } = await approve(page);
+    const forged = callback.replace(/state=\w+/, "state=other");
+    await expect(request.finish(forged)).rejects.toThrow("didn’t match");
+  });
+
+  it("is ended on the server too, also when the access token has expired", async () => {
+    if (!page) return;
+    const { id } = await read();
+    const listed = async () =>
+      ((await page!.request("/api/v1/auths/sessions")).json as { id: string }[]).some(
+        (s) => s.id === id
+      );
+    expect(await listed()).toBe(true);
+    await expire();
+    await endNativeAccess(BASE);
+    expect(await hasSession(HOST)).toBe(false);
+    await until("the session to end", async () => !(await listed()));
+  });
 });

@@ -11,7 +11,10 @@ export type PageConfig = {
 export type PageMessage =
   | { type: "installed" }
   | { type: "ready" }
+  /** The page shows the sign-in form. */
   | { type: "signedOut" }
+  /** The user pressed sign out. */
+  | { type: "userSignedOut" }
   | { type: "log"; event: string; detail?: string }
   | { type: "authToken"; token: string }
   | {
@@ -36,6 +39,7 @@ const VALID: { [T in PageMessage["type"]]: (m: Record<string, unknown>) => boole
   installed: () => true,
   ready: () => true,
   signedOut: () => true,
+  userSignedOut: () => true,
   log: (m) => isString(m.event),
   authToken: (m) => isString(m.token) && m.token.length > 0,
   queueMessage: (m) =>

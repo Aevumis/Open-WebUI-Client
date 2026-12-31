@@ -23,6 +23,7 @@ import {
   saveServers,
   setActiveServer,
 } from "../lib/servers";
+import { endNativeAccess, hasSession, supportsAppSessions } from "../lib/session";
 import { getSettings, setSettings } from "../lib/settings";
 import { useTheme } from "../lib/theme";
 import { ServerItem } from "../lib/types";
@@ -303,10 +304,50 @@ function ServerSettingsForm({
           trackColor={{ true: C.button }}
         />
       </View>
+      <BackgroundAccess item={item} />
       <PrimaryButton label="Save" onPress={() => void save()} />
       <View style={{ alignItems: "center" }}>
         <LinkButton danger label="Remove server" onPress={onRemove} />
       </View>
+    </View>
+  );
+}
+
+/** Turns this app's own session on or off. Shown only where that applies. */
+function BackgroundAccess({ item }: { item: ServerItem }) {
+  const C = useTheme();
+  const host = safeGetHost(item.url) ?? "";
+  const [state, setState] = useState<"on" | "off" | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const on = await hasSession(host);
+      const next = on ? "on" : (await supportsAppSessions(item.url)) ? "off" : null;
+      if (!cancelled) setState(next);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [host, item.url]);
+
+  if (!state) return null;
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", minHeight: 44 }}>
+      <Text style={{ color: C.text, flex: 1 }}>Sync and send while the app is closed</Text>
+      <LinkButton
+        label={state === "on" ? "Turn off" : "Turn on"}
+        accessibilityLabel={`${state === "on" ? "Turn off" : "Turn on"} background sync`}
+        onPress={async () => {
+          if (state === "on") {
+            setState("off");
+            await endNativeAccess(item.url);
+          } else {
+            await setActiveServer(item.id);
+            router.replace({ pathname: "/client", params: { id: item.id, background: "1" } });
+          }
+        }}
+      />
     </View>
   );
 }

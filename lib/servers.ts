@@ -4,7 +4,7 @@ import { clearHostOutbox } from "./outbox";
 import { forgetEngine } from "./server-engine";
 import { STORAGE_KEYS } from "./storage-keys";
 import { getStorageJSON, setStorageJSON } from "./storage-utils";
-import { clearToken } from "./tokens";
+import { endNativeAccess } from "./session";
 import { ServerItem } from "./types";
 import { safeGetHost, safeParseUrl } from "./url-utils";
 
@@ -34,7 +34,7 @@ export async function removeServer(id: string): Promise<void> {
   const host = safeGetHost(target.url);
   // Data is stored per host, so keep it while another entry still points there.
   if (host && !rest.some((s) => safeGetHost(s.url) === host)) {
-    await clearToken(host);
+    await endNativeAccess(target.url);
     await clearHostCache(host);
     await clearHostOutbox(host);
     await AsyncStorage.multiRemove([

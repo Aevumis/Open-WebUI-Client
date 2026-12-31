@@ -19,7 +19,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - Saved chats are shown when the server can't be reached
 - Outbox screen; search in message text; Android downloads open the share sheet
 - Share text and links from other apps to a new chat
-- Queued messages are sent and chats refreshed while the app is closed, with notifications (Open WebUI before 0.14)
+- Queued messages are sent and chats refreshed while the app is closed, with notifications. On Open WebUI 0.14 and later you allow this once
 - Checks on every pull request, including against real Open WebUI servers
 
 ### Security

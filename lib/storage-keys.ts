@@ -21,6 +21,9 @@ export const STORAGE_KEYS = {
   NOTIFICATIONS_ASKED: "notifications:asked",
   LEGACY_CACHE_IMPORTED: "migration:chats-imported",
 
+  // Set when the offer to work while the app is closed was declined
+  backgroundDeclined: (host: string) => `background:declined:${host}`,
+
   // Service Worker Hints
   swHint: (host: string) => `swhint:${host}`,
 } as const;

@@ -12,6 +12,7 @@ jest.mock("../constants", () => ({
   BACKGROUND_REPLY_POLL_MS: 20,
   BACKGROUND_SEND_BUDGET_MS: 1000,
 }));
+import * as SecureStore from "expo-secure-store";
 import * as Notifications from "expo-notifications";
 import { runInBackground } from "../background";
 import { getCacheIndex } from "../cache";
@@ -21,6 +22,7 @@ import { enqueue, listOutbox } from "../outbox";
 import { forgetEngine } from "../server-engine";
 import { saveServers } from "../servers";
 import { shareText } from "../share";
+import { resetSessionsForTests } from "../session";
 import { clearToken, setToken } from "../tokens";
 import { FakeServer } from "./fake-server";
 
@@ -73,6 +75,20 @@ it("sends queued messages in order, announces the reply and saves the chat", asy
   expect(parseTarget(content.data)).toEqual({ screen: "chat", serverId: "s1", chatId: "abc1" });
   expect(JSON.stringify(schedule.mock.calls)).not.toMatch(/"one"|"two"|hello/);
   expect((await getCacheIndex()).map((c) => c.id)).toEqual(["abc1"]);
+});
+
+it("works on 0.14 with the session the user allowed", async () => {
+  await clearToken(HOST);
+  const session = { id: "s", access: "a", accessExpiresAt: 9e9, refresh: "r", renewedAt: 0 };
+  await SecureStore.setItemAsync(`session.${HOST}`, JSON.stringify(session));
+  resetSessionsForTests();
+  server.version = "0.14.3";
+  await enqueue(HOST, { chatId: "abc1", body: { uiText: "one" } });
+  await runInBackground();
+  expect(await listOutbox(HOST)).toEqual([]);
+  expect(titles()).toEqual(["Queued message sent", "Your reply is ready"]);
+  await SecureStore.deleteItemAsync(`session.${HOST}`);
+  resetSessionsForTests();
 });
 
 it("points to the outbox when a message can't be sent", async () => {

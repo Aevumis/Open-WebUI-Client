@@ -5,6 +5,7 @@ Open WebUI's chat API differs between versions. From 0.9 the server stores the u
 ## Decisions
 
 - **Two transports behind one interface.** Native fetch where a token exists, fetch inside the page otherwise. We don't try to extract cookies: the server is designed to prevent that.
+- **An app session on 0.14.** Open WebUI offers native apps a session of their own through PKCE. It requires a loopback redirect, which the WebView intercepts, so no local server runs. Refresh tokens work once and reuse ends the session, so the request id of a renewal is stored before it is sent.
 - **Sending is keyed on the reply id**, chosen when the message is queued. Checking the user message instead would treat an offline "regenerate" as already sent.
 - **Failed messages stay** until the user acts. Losing what someone wrote is worse than a full outbox.
 - **SQLite** instead of JSON files, for atomic writes and message-text search (trigram index, works across languages).
@@ -16,4 +17,4 @@ Open WebUI's chat API differs between versions. From 0.9 the server stores the u
 ## Risks
 
 - The page script depends on Open WebUI's markup. The contract tests detect changes only for the versions they run.
-- On 0.14 nothing can sync or send unless the page is open, so background sync skips those servers.
+- Administrators can disable app sessions on 0.14 (`ENABLE_BEARER_SESSIONS=False`). Then nothing can sync or send unless the page is open.

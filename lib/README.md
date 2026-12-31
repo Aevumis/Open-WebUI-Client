@@ -12,6 +12,8 @@ Everything here is independent of the screens. `server-engine.ts` ties it togeth
 - **`db.ts`**: the SQLite database behind the cache and outbox
 - **`migrate.ts`**: moves data from versions that used AsyncStorage and JSON files
 - **`servers.ts`**, **`settings.ts`**, **`tokens.ts`**: configured servers, their settings, and their tokens (secure storage)
+- **`session.ts`**: this app's own renewable session on Open WebUI 0.14 and later
+- **`http.ts`**: requests with a deadline
 - **`bridge.ts`**: messages between the app and the page, validated on arrival
 - **`generated/page-script.ts`**: built from `page/install.ts` by `npm run build:page`; don't edit
 - **`chat-content.ts`**: reads Open WebUI's chat format, including its timestamps in seconds

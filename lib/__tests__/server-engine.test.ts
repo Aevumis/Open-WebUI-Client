@@ -7,6 +7,8 @@ import { listOutbox } from "../outbox";
 import { resetDbForTests } from "../db";
 import { getCacheIndex } from "../cache";
 import { ServerEngine, type EngineEvent } from "../server-engine";
+import * as SecureStore from "expo-secure-store";
+import { hasNativeAccess, resetSessionsForTests } from "../session";
 import { getToken, setToken } from "../tokens";
 import { registerPageTransport } from "../transport";
 import { FakeServer } from "./fake-server";
@@ -126,4 +128,27 @@ it("catches up again each time the app is reopened", async () => {
   server.addChat("c2", NOW + 10, [{ id: "u", role: "user", content: "new", parentId: null }]);
   cleanup.push(engine.start());
   await until("the new chat", async () => (await getCacheIndex()).some((c) => c.id === "c2"));
+});
+
+it("gives up a session that is refused right after renewal, and uses the page", async () => {
+  const session = {
+    id: "s",
+    access: "a",
+    accessExpiresAt: 9e9,
+    refresh: "r",
+    renewedAt: Date.now(),
+  };
+  await SecureStore.setItemAsync(`session.${HOST}`, JSON.stringify(session));
+  resetSessionsForTests();
+  tokenValid = false;
+  cleanup.push(registerPageTransport(HOST, { ...server.transport(), kind: "page" }));
+  cleanup.push(engine.start());
+  await until("the chat", chatIsSaved);
+  expect(await hasNativeAccess(HOST)).toBe(false);
+});
+
+it("stops all access when the user signs out in the page", async () => {
+  await engine.userSignedOut();
+  expect(await hasNativeAccess(HOST)).toBe(false);
+  expect(engine.getState().needsSignIn).toBe(true);
 });

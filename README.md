@@ -8,7 +8,7 @@ A React Native/Expo mobile client for [Open WebUI](https://github.com/open-webui
 - **Message Queueing**: Messages sent while offline are automatically queued and sent when connectivity returns
 - **Conversation Caching**: Full conversation history cached locally for offline viewing (up to 100MB)
 - **Smart Sync**: Automatic background synchronization of conversations when online
-- **Works While Closed**: Queued messages are sent in the background, with a notification (Open WebUI before 0.14; newer versions send when you open the app)
+- **Works While Closed**: Queued messages are sent in the background, with a notification. On Open WebUI 0.14 and later you allow this once
 - **Share to Chat**: Send text and links from other apps to a new chat
 - **Outbox**: See, edit, retry or delete queued messages. Failed messages are kept until you decide
 

@@ -5,24 +5,24 @@ import { warn as logWarn } from "./log";
 import { STORAGE_KEYS } from "./storage-keys";
 
 // Device-only: tokens must not travel to another device in a backup.
-const OPTIONS: SecureStore.SecureStoreOptions = {
+export const SECURE_OPTIONS: SecureStore.SecureStoreOptions = {
   keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
 };
 
 /** SecureStore keys may only contain [A-Za-z0-9._-]; hosts can contain ":" and "[". */
-export function secureTokenKey(host: string): string {
-  const safe = host.replace(/[^A-Za-z0-9.-]/g, (c) => `_${c.charCodeAt(0).toString(16)}_`);
-  return `authToken.${safe}`;
-}
+export const hostKey = (host: string) =>
+  host.replace(/[^A-Za-z0-9.-]/g, (c) => `_${c.charCodeAt(0).toString(16)}_`);
+
+export const secureTokenKey = (host: string) => `authToken.${hostKey(host)}`;
 
 export async function setToken(host: string, token: string): Promise<void> {
-  await SecureStore.setItemAsync(secureTokenKey(host), token, OPTIONS);
+  await SecureStore.setItemAsync(secureTokenKey(host), token, SECURE_OPTIONS);
   await AsyncStorage.removeItem(STORAGE_KEYS.authToken(host));
 }
 
 export async function getToken(host: string): Promise<string | null> {
   try {
-    const stored = await SecureStore.getItemAsync(secureTokenKey(host), OPTIONS);
+    const stored = await SecureStore.getItemAsync(secureTokenKey(host), SECURE_OPTIONS);
     if (stored) return stored;
   } catch (e) {
     // The keystore can become unreadable (e.g. after a restore). Signing in again fixes it.
@@ -36,6 +36,6 @@ export async function getToken(host: string): Promise<string | null> {
 }
 
 export async function clearToken(host: string): Promise<void> {
-  await SecureStore.deleteItemAsync(secureTokenKey(host), OPTIONS);
+  await SecureStore.deleteItemAsync(secureTokenKey(host), SECURE_OPTIONS);
   await AsyncStorage.removeItem(STORAGE_KEYS.authToken(host));
 }

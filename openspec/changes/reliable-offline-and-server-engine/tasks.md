@@ -22,9 +22,10 @@
 - [x] 4.1 Background sync and sending
 - [x] 4.2 Notifications
 - [x] 4.3 Share to chat
+- [x] 4.4 Background access on 0.14 through an app session
 
 ## 5. Before release
 - [ ] 5.1 New native build, with a provisioning profile for the iOS share extension
 - [ ] 5.2 Test on an iPhone and an Android phone, including an upgrade from rc8
 - [ ] 5.3 Test single sign-on, camera and microphone, and downloads on both
-- [ ] 5.4 Test background sending, notification taps and sharing on both
+- [ ] 5.4 Test allowing background access on 0.14, background sending, notification taps and sharing on both

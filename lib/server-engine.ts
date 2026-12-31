@@ -13,7 +13,16 @@ import { countOutbox, drain, enqueue } from "./outbox";
 import { probeServer } from "./reachability";
 import { getSettings } from "./settings";
 import { getLastSyncTime, syncServer, type SyncProgress, type SyncResult } from "./sync";
-import { clearToken, getToken, setToken } from "./tokens";
+import {
+  endNativeAccess,
+  hasNativeAccess,
+  requestSession,
+  supportsAppSessions,
+  type SessionRequest,
+} from "./session";
+import { STORAGE_KEYS } from "./storage-keys";
+import { getStorageJSON, setStorageJSON } from "./storage-utils";
+import { getToken, setToken } from "./tokens";
 import { getTransport } from "./transport";
 import { OutboxBody } from "./types";
 import { safeGetHost } from "./url-utils";
@@ -28,6 +37,8 @@ export type EngineState = {
   lastSyncAt: number | null;
   /** The server needs a sign-in before we can sync or send. */
   needsSignIn: boolean;
+  /** Offer to let the app work while it is closed. The server supports it, but wasn't asked yet. */
+  offerBackground: boolean;
   pending: number;
   failed: number;
 };
@@ -44,6 +55,7 @@ export class ServerEngine {
     sync: { status: "idle" },
     lastSyncAt: null,
     needsSignIn: false,
+    offerBackground: false,
     pending: 0,
     failed: 0,
   };
@@ -147,11 +159,47 @@ export class ServerEngine {
   pageReady() {
     this.set({ needsSignIn: false });
     if (this.state.connection === "online") this.catchUp();
+    void this.checkBackgroundOffer();
   }
 
   /** The WebView is showing the sign-in page. */
-  signedOut() {
-    this.set({ needsSignIn: true });
+  async pageSignedOut(): Promise<void> {
+    // The page's session can end before ours does.
+    if (!(await hasNativeAccess(this.host))) this.set({ needsSignIn: true });
+    this.set({ offerBackground: false });
+  }
+
+  /** The user signed out in the page, and expects that to apply to the whole app. */
+  async userSignedOut(): Promise<void> {
+    await endNativeAccess(this.baseUrl);
+    this.set({ needsSignIn: true, offerBackground: false });
+  }
+
+  private async checkBackgroundOffer() {
+    const offer =
+      !(await hasNativeAccess(this.host)) &&
+      !(await getStorageJSON(STORAGE_KEYS.backgroundDeclined(this.host), false)) &&
+      (await supportsAppSessions(this.baseUrl));
+    if (offer !== this.state.offerBackground) this.set({ offerBackground: offer });
+  }
+
+  async declineBackground(): Promise<void> {
+    this.set({ offerBackground: false });
+    await setStorageJSON(STORAGE_KEYS.backgroundDeclined(this.host), true);
+  }
+
+  /** Starts a session that works while the app is closed. The user approves it in the WebView. */
+  async requestBackground(): Promise<SessionRequest> {
+    const request = await requestSession(this.baseUrl);
+    return {
+      ...request,
+      finish: async (url) => {
+        await request.finish(url);
+        this.set({ needsSignIn: false, offerBackground: false });
+        void askForNotifications();
+        if (this.state.connection === "online") this.catchUp();
+      },
+    };
   }
 
   async tokenCaptured(token: string): Promise<void> {
@@ -164,8 +212,8 @@ export class ServerEngine {
   async queueMessage(chatId: string, body: OutboxBody): Promise<void> {
     await enqueue(this.host, { chatId, body });
     await this.refresh();
-    // Only with a token can we send while the app is closed, and so have something to announce.
-    if (await getToken(this.host)) void askForNotifications();
+    // Otherwise we only send while the app is open, and there is nothing to announce.
+    if (await hasNativeAccess(this.host)) void askForNotifications();
     // The page may have noticed the outage before we did.
     void this.checkConnection();
     this.scheduleDrain();
@@ -254,7 +302,7 @@ export class ServerEngine {
   private async sessionRejected(kind: "native" | "page") {
     // The page's own session may outlive the token we captured from it, so try that before asking.
     if (kind === "native") {
-      await clearToken(this.host);
+      await endNativeAccess(this.baseUrl);
       // In the background no page can answer. The next start will try it.
       if (this.users === 0) return;
       if (await getTransport(this.baseUrl)) {
