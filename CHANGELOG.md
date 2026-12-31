@@ -11,3 +11,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added/Changed
 - fix(release): make PR creation non-fatal due to permission restrictions (a1eefe9)
+## [1.0.1-rc11] - 2026-12-31
+
+### Added/Changed
+- perf: cut the app's storage use and stop it from growing (9fb356e)
