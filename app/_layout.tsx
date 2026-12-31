@@ -1,24 +1,29 @@
-import { Stack } from "expo-router";
+import { router, Stack } from "expo-router";
+import React, { useEffect } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import Toast from "react-native-toast-message";
 import { ErrorBoundary } from "../components/ErrorBoundary";
-import { setLogConfig } from "../lib/log";
+import { ShareReceiver } from "../components/ShareReceiver";
+import { registerBackgroundTask } from "../lib/background-task";
+import { migrateLegacyData } from "../lib/migrate";
+import { onNotificationTap } from "../lib/notifications";
 
 export default function RootLayout() {
-  // Global logger config: adjust here to control verbosity and scopes
-  setLogConfig({
-    level: typeof __DEV__ !== "undefined" && __DEV__ ? "debug" : "info",
-    scopes:
-      typeof __DEV__ !== "undefined" && __DEV__
-        ? ["webview", "injection", "sync", "outbox", "offline", "permissions"]
-        : ["webview", "injection", "offline", "permissions"],
-  });
+  useEffect(() => {
+    void migrateLegacyData();
+    void registerBackgroundTask();
+    return onNotificationTap((t) =>
+      t.screen === "chat"
+        ? router.dismissTo({ pathname: "/client", params: { id: t.serverId, chat: t.chatId } })
+        : router.push({ pathname: "/outbox", params: { id: t.serverId } })
+    );
+  }, []);
   return (
     <SafeAreaProvider>
       <ErrorBoundary name="Root">
+        <ShareReceiver />
         <Stack screenOptions={{ headerShown: false }} />
       </ErrorBoundary>
-      {/* Global toast host (library) */}
       <Toast />
     </SafeAreaProvider>
   );

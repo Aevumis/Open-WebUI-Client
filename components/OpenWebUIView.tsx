@@ -1,420 +1,308 @@
-import { Camera } from "expo-camera";
 import * as FileSystem from "expo-file-system/legacy";
+import * as Haptics from "expo-haptics";
 import * as Sharing from "expo-sharing";
 import * as WebBrowser from "expo-web-browser";
-import React, { useCallback, useMemo, useRef } from "react";
-import { Alert, Platform, useColorScheme } from "react-native";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useColorScheme } from "react-native";
 import Toast from "react-native-toast-message";
-import { WebView, WebViewMessageEvent } from "react-native-webview";
-
-import { useWebViewHandlers } from "../hooks/useWebViewHandlers";
-import { getSyncMode, WEBVIEW_DRAIN_CHECK_INTERVAL, WEBVIEW_DRAIN_TIMEOUT } from "../lib/constants";
-import { getErrorMessage } from "../lib/error-utils";
-import { debug as logDebug, info as logInfo } from "../lib/log";
-import { count, getSettings, getToken, listOutbox } from "../lib/outbox";
-import { isFullSyncDone } from "../lib/sync";
-import { WebViewMessage } from "../lib/types";
-import { safeGetHost, safeParseUrl } from "../lib/url-utils";
+import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import {
-  buildApplyColorSchemeJS,
-  buildCleanupJS,
-  buildConnectivityJS,
-  buildDrainBatchJS,
-  buildInjection,
-  buildSyncJS,
-  buildThemeBootstrap,
-  buildThemeProbeJS,
-} from "../lib/webview-scripts";
+  composeScript,
+  downloadScript,
+  pageScript,
+  parsePageMessage,
+  requestScript,
+  setDarkScript,
+  setOnlineScript,
+  type PageMessage,
+} from "../lib/bridge";
+import { cacheApiResponse } from "../lib/cache";
+import { NETWORK_TIMEOUT } from "../lib/constants";
+import { getErrorMessage } from "../lib/error-utils";
+import { sanitizeFilename } from "../lib/file-utils";
+import { uuid } from "../lib/ids";
+import { debug as logDebug, warn as logWarn } from "../lib/log";
+import type { ServerEngine } from "../lib/server-engine";
+import type { SessionRequest } from "../lib/session";
+import { STORAGE_KEYS } from "../lib/storage-keys";
+import { getStorageJSON, setStorageJSON } from "../lib/storage-utils";
+import { setPendingShare, usePendingShare } from "../lib/share";
+import {
+  joinUrl,
+  NetworkError,
+  parseJSON,
+  registerPageTransport,
+  type ApiResponse,
+} from "../lib/transport";
+import { ConversationData, OutboxBody } from "../lib/types";
+import { safeParseUrl } from "../lib/url-utils";
 
-type WebViewPermissionRequest = {
-  resources: string[];
-  grant: (resources: string[]) => void;
-  deny: () => void;
-};
+const SW_DOCS = "https://github.com/Aevumis/Open-WebUI-Client/tree/main/webui-sw";
+
+type Pending = { resolve: (r: ApiResponse) => void; reject: (e: Error) => void };
 
 export default function OpenWebUIView({
-  baseUrl,
+  engine,
   online,
-  onQueueCountChange,
+  chatId,
+  approval,
+  onApproved,
+  onLoadFailed,
 }: {
-  baseUrl: string;
+  engine: ServerEngine;
   online: boolean;
-  onQueueCountChange?: (count: number) => void;
+  /** Opens this chat instead of a new one. */
+  chatId?: string;
+  /** Shows the server's page to approve this app's own session. */
+  approval?: SessionRequest | null;
+  onApproved: (callbackUrl: string) => void;
+  onLoadFailed: () => void;
 }) {
-  const syncMode = getSyncMode();
+  const { baseUrl, host } = engine;
   const webref = useRef<WebView>(null);
-  const drainingRef = React.useRef(false);
-  const syncingRef = React.useRef(false);
-  const baseUrlRef = React.useRef(baseUrl);
-  React.useEffect(() => {
-    baseUrlRef.current = baseUrl;
-  }, [baseUrl]);
-  const colorScheme = useColorScheme();
-  const isAndroid = Platform.OS === "android";
-  const dev = typeof __DEV__ !== "undefined" && __DEV__;
+  const dark = useColorScheme() === "dark";
+  const nonce = useMemo(() => uuid(), []);
+  const pending = useRef(new Map<string, Pending>());
+  const unregister = useRef<(() => void) | null>(null);
+  const [signedIn, setSignedIn] = useState(false);
+  const signingIn = useRef(true);
 
-  // Mount-time visibility and permission setup
-  React.useEffect(() => {
-    try {
-      logInfo("webview", "mount", { baseUrl });
+  // Later changes are sent to the running page, so the script itself stays the same.
+  const initial = useRef({ online, dark });
+  const script = useMemo(() => pageScript({ host, nonce, ...initial.current }), [host, nonce]);
+  const latest = useRef({ online, dark });
+  latest.current = { online, dark };
 
-      // Proactively request camera and microphone permissions on mount
-      // This ensures permissions are available when the WebView needs them
-      (async () => {
-        try {
-          const cameraPermission = await Camera.requestCameraPermissionsAsync();
-          const microphonePermission = await Camera.requestMicrophonePermissionsAsync();
+  const inject = useCallback((js: string) => webref.current?.injectJavaScript(js), []);
+  useEffect(() => inject(setOnlineScript(online)), [inject, online]);
+  useEffect(() => inject(setDarkScript(dark)), [inject, dark]);
 
-          logInfo("permissions", "proactive permission request", {
-            camera: cameraPermission.status,
-            microphone: microphonePermission.status,
-          });
+  // Shared text waits until there is a signed-in page to put it in.
+  const share = usePendingShare();
+  useEffect(() => {
+    if (share && signedIn) inject(composeScript(share, baseUrl));
+  }, [share, signedIn, inject, baseUrl]);
 
-          if (cameraPermission.status !== "granted" || microphonePermission.status !== "granted") {
+  /** Requests in flight die with the page they were made from. */
+  const disconnectPage = useCallback(() => {
+    unregister.current?.();
+    unregister.current = null;
+    pending.current.forEach((p) => p.reject(new NetworkError("The page was closed")));
+    pending.current.clear();
+  }, []);
+  useEffect(() => disconnectPage, [disconnectPage]);
+
+  const connectPage = useCallback(() => {
+    disconnectPage();
+    unregister.current = registerPageTransport(host, {
+      kind: "page",
+      request: (path, { method = "GET", body, timeoutMs = NETWORK_TIMEOUT } = {}) =>
+        new Promise((resolve, reject) => {
+          const id = uuid();
+          // The page has its own timeout; this one covers a page that never answers.
+          const timer = setTimeout(
+            () => settle.reject(new NetworkError("Timed out")),
+            timeoutMs + 2000
+          );
+          const done = () => {
+            clearTimeout(timer);
+            pending.current.delete(id);
+          };
+          const settle: Pending = {
+            resolve: (r) => (done(), resolve(r)),
+            reject: (e) => (done(), reject(e)),
+          };
+          pending.current.set(id, settle);
+          inject(requestScript(id, path, method, body, timeoutMs));
+        }),
+    });
+    engine.pageReady();
+  }, [disconnectPage, engine, host, inject]);
+
+  const handle = useCallback(
+    async (msg: PageMessage) => {
+      switch (msg.type) {
+        case "installed":
+          signingIn.current = false;
+          setSignedIn(false);
+          inject(setOnlineScript(latest.current.online) + setDarkScript(latest.current.dark));
+          break;
+        case "ready":
+          setSignedIn(true);
+          connectPage();
+          break;
+        case "signedOut":
+          setSignedIn(false);
+          disconnectPage();
+          await engine.pageSignedOut();
+          break;
+        case "userSignedOut":
+          await engine.userSignedOut();
+          break;
+        case "log":
+          logDebug("webview", msg.event, msg.detail);
+          break;
+        case "apiResponse": {
+          const request = pending.current.get(msg.id);
+          if (msg.status === 0) request?.reject(new NetworkError(msg.body));
+          else request?.resolve({ status: msg.status, json: parseJSON(msg.body) });
+          break;
+        }
+        case "authToken":
+          await engine.tokenCaptured(msg.token);
+          break;
+        case "queueMessage":
+          try {
+            await engine.queueMessage(msg.chatId, msg.body as OutboxBody);
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
             Toast.show({
               type: "info",
-              text1: "Camera/Microphone Access",
-              text2: "Some features may require camera and microphone permissions.",
-              visibilityTime: 4000,
+              text1: "Message queued",
+              text2: "It will be sent when the server is back.",
+            });
+          } catch (e) {
+            // The composer is already empty, so give the text back in full.
+            const text = "uiText" in msg.body ? String(msg.body.uiText) : "";
+            Toast.show({
+              type: "error",
+              text1: "Couldn’t queue your message",
+              text2: text || getErrorMessage(e),
+              autoHide: false,
             });
           }
-        } catch (error) {
-          logDebug("permissions", "proactive request error", { error: getErrorMessage(error) });
+          break;
+        case "cannotQueue":
+          Toast.show({
+            type: "info",
+            text1: "You’re offline",
+            text2: "New chats need a connection. Messages in existing chats can be queued.",
+          });
+          break;
+        case "composed":
+          setPendingShare(null);
+          break;
+        case "cacheResponse":
+          await cacheApiResponse(host, {
+            url: msg.url,
+            capturedAt: Date.now(),
+            data: msg.data as ConversationData,
+          });
+          break;
+        case "externalLink":
+          await WebBrowser.openBrowserAsync(msg.url);
+          break;
+        case "downloadBlob": {
+          const uri = await downloadPath(msg.filename);
+          await FileSystem.writeAsStringAsync(uri, msg.base64, {
+            encoding: FileSystem.EncodingType.Base64,
+          });
+          await Sharing.shareAsync(uri, { mimeType: msg.mime });
+          break;
         }
-      })();
-    } catch (e) {
-      logDebug("webview", "mount error", { error: getErrorMessage(e) });
-    }
-  }, [baseUrl]);
-
-  // Inject one batch of webview-assisted drain using page cookies (fallback when no native token)
-  const injectWebDrainBatch = useCallback(async () => {
-    try {
-      const host = safeGetHost(baseUrlRef.current);
-      if (!host) return;
-      const items = await listOutbox(host);
-      if (!items.length) {
-        drainingRef.current = false;
-        return;
-      }
-      const batch = items
-        .slice(0, 3)
-        .map((it) => ({ id: it.id, chatId: it.chatId, body: it.body }));
-      logInfo("webviewDrain", "sending batch", { size: batch.length });
-      const js = buildDrainBatchJS(batch, WEBVIEW_DRAIN_TIMEOUT, WEBVIEW_DRAIN_CHECK_INTERVAL);
-      webref.current?.injectJavaScript(js);
-    } catch (e) {
-      logDebug("webviewDrain", "inject error", { error: getErrorMessage(e) });
-    }
-  }, []);
-
-  // WebView-assisted full sync for when cookies exist but native token is not available (httpOnly)
-  const injectWebSync = useCallback(async (host: string, maxConversations: number) => {
-    try {
-      if (syncingRef.current) return;
-      const safeMax =
-        Number.isFinite(maxConversations) && maxConversations > 0
-          ? Math.floor(maxConversations)
-          : 50;
-      const js = buildSyncJS({
-        expectedHost: host,
-        maxConversations: safeMax,
-        timeoutMs: 15000,
-      });
-      syncingRef.current = true;
-      webref.current?.injectJavaScript(js);
-    } catch (e) {
-      logDebug("sync", "inject error", { error: getErrorMessage(e) });
-    }
-  }, []);
-
-  const handlers = useWebViewHandlers({
-    host: safeGetHost(baseUrl) || "",
-    drainingRef,
-    syncingRef,
-    onQueueCountChange,
-    injectWebDrainBatch,
-  });
-
-  const onMessage = useCallback(
-    async (e: WebViewMessageEvent) => {
-      try {
-        const raw = String(e.nativeEvent.data || "{}");
-        const msg: WebViewMessage = JSON.parse(raw);
-        const host = safeGetHost(baseUrl);
-        if (!host) return;
-
-        switch (msg.type) {
-          case "debug":
-            if (msg.event === "evalError") {
-              logDebug("webview", "evalErrorRaw", { raw });
-            }
-            handlers.handleDebug(msg);
-            if (msg.event === "boot" || msg.event === "authPollingTimeout") {
-              const settings = await getSettings(host);
-              const done = await isFullSyncDone(baseUrl);
-
-              if (!settings.fullSyncOnLoad) {
-                logInfo("sync", "fullSyncOnLoad disabled, skip webview-assisted sync");
-                break;
-              }
-
-              if (done && syncMode !== "crawler") break;
-
-              if (syncMode === "main") {
-                break;
-              }
-
-              if (syncMode === "crawler") {
-                await injectWebSync(host, settings.limitConversations);
-                break;
-              }
-
-              const tok = await getToken(host);
-              if (!tok) {
-                await injectWebSync(host, settings.limitConversations);
-              }
-            }
-            break;
-          case "swStatus":
-            await handlers.handleSwStatus(msg);
-            break;
-          case "drainBatchResult":
-            await handlers.handleDrainBatchResult(msg);
-            break;
-          case "drainBatchError":
-            handlers.handleDrainBatchError(msg);
-            break;
-          case "authToken":
-            await handlers.handleAuthToken(msg);
-            break;
-          case "themeProbe":
-            handlers.handleThemeProbe(msg);
-            break;
-          case "syncDone":
-            await handlers.handleSyncDone(msg);
-            break;
-          case "queueMessage":
-            await handlers.handleQueueMessage(msg);
-            break;
-          case "externalLink":
-            await handlers.handleExternalLink(msg);
-            break;
-          case "cacheResponse":
-            await handlers.handleCacheResponse(msg);
-            break;
-          case "downloadBlob":
-            await handlers.handleDownloadBlob(msg);
-            break;
-        }
-      } catch (err) {
-        try {
-          logDebug("webview", "onMessageError", { error: getErrorMessage(err) });
-          logDebug("webview", "raw", String(e?.nativeEvent?.data || ""));
-        } catch {
-          // Final fallback to prevent loop
+        case "downloadFailed":
+          throw new Error(msg.detail);
+        case "swStatus": {
+          const key = STORAGE_KEYS.swHint(host);
+          if (msg.hasSW || (await getStorageJSON<number>(key, 0)) > 0) break;
+          await setStorageJSON(key, 1);
+          Toast.show({
+            type: "info",
+            text1: "Offline chats are saved in the app",
+            text2: "Server admins can also enable offline pages. Tap to learn more.",
+            onPress: () => void WebBrowser.openBrowserAsync(SW_DOCS),
+          });
+          break;
         }
       }
     },
-    [baseUrl, injectWebSync, handlers]
+    [connectPage, disconnectPage, engine, host, inject]
   );
 
-  const injected = useMemo(() => buildInjection(baseUrl), [baseUrl]);
-  const themeBootstrap = useMemo(
-    () => buildThemeBootstrap(colorScheme as "dark" | "light" | null),
-    [colorScheme]
+  const onMessage = useCallback(
+    (e: WebViewMessageEvent) => {
+      const msg = parsePageMessage(e.nativeEvent.data, nonce);
+      if (!msg) return;
+      handle(msg).catch((err) => {
+        logWarn("webview", `${msg.type} failed`, { error: getErrorMessage(err) });
+        if (msg.type === "downloadBlob" || msg.type === "downloadFailed") {
+          Toast.show({ type: "error", text1: "Couldn’t save the file" });
+        }
+      });
+    },
+    [handle, nonce]
   );
-  const beforeScripts = useMemo(() => `${themeBootstrap};${injected}`, [themeBootstrap, injected]);
-
-  // Keep page aware of RN connectivity so DOM fallback can enqueue when RN says offline
-  React.useEffect(() => {
-    try {
-      const js = buildConnectivityJS(online);
-      webref.current?.injectJavaScript(js);
-    } catch (e) {
-      logDebug("webview", "connectivity inject error", { error: getErrorMessage(e) });
-    }
-  }, [online]);
-
-  // Debug: inject a theme probe to read the page's current theme-related state
-  const injectThemeProbe = useCallback(() => {
-    if (!dev) return;
-    try {
-      const js = buildThemeProbeJS();
-      webref.current?.injectJavaScript(js);
-    } catch (e) {
-      logDebug("theme", "inject probe error", { error: getErrorMessage(e) });
-    }
-  }, [dev]);
-
-  // Apply device color scheme inside the WebView (helps when matchMedia doesn't reflect OS in RN WebView)
-  React.useEffect(() => {
-    try {
-      const dark = colorScheme === "dark";
-      logInfo("theme", "apply RN scheme", { scheme: colorScheme });
-      const js = buildApplyColorSchemeJS(dark);
-      webref.current?.injectJavaScript(js);
-      // Probe immediately after applying
-      injectThemeProbe();
-      if (isAndroid) {
-        // Note: react-native-webview supports forceDarkOn on Android; use it to encourage dark rendering where applicable
-        logInfo("theme", "android forceDarkOn set", { forceDarkOn: !!dark });
-      }
-    } catch (e) {
-      logDebug("theme", "apply scheme error", { error: getErrorMessage(e) });
-    }
-  }, [colorScheme, injectThemeProbe, isAndroid]);
-
-  // On becoming online: if no native token but outbox has items, start webview-assisted drain
-  React.useEffect(() => {
-    (async () => {
-      if (!online) return;
-      const host = safeGetHost(baseUrl);
-      if (!host) return;
-      const [c, token] = [await count(host), await getToken(host)];
-      if (c > 0 && !token && !drainingRef.current) {
-        drainingRef.current = true;
-        logInfo("webviewDrain", "start (no native token)", { host, pending: c });
-        await injectWebDrainBatch();
-      }
-    })();
-  }, [online, baseUrl, injectWebDrainBatch]);
-
-  // One-shot manual injection attempt as a fallback
-  React.useEffect(() => {
-    try {
-      logDebug("webview", "manual inject attempt");
-      webref.current?.injectJavaScript(`${injected};true;`);
-      // Also perform a theme probe early
-      injectThemeProbe();
-    } catch (e) {
-      logDebug("webview", "manual inject error", { error: getErrorMessage(e) });
-    }
-  }, [injected, injectThemeProbe]);
-
-  // Cleanup WebView intervals on unmount
-
-  React.useEffect(() => {
-    const currentWebref = webref.current;
-
-    return () => {
-      try {
-        logDebug("webview", "unmount cleanup");
-        currentWebref?.injectJavaScript(buildCleanupJS());
-      } catch (e) {
-        logDebug("webview", "cleanup error", { error: getErrorMessage(e) });
-      }
-    };
-  }, []);
 
   return (
     <WebView
       ref={webref}
-      source={{ uri: baseUrl }}
+      source={{
+        uri: approval?.approvalUrl ?? (chatId ? joinUrl(baseUrl, `/c/${chatId}`) : baseUrl),
+      }}
       setSupportMultipleWindows={false}
       sharedCookiesEnabled
       thirdPartyCookiesEnabled
-      geolocationEnabled // Android
+      geolocationEnabled
       javaScriptEnabled
       domStorageEnabled
       mediaPlaybackRequiresUserAction={false}
       allowsInlineMediaPlayback
-      {...(Platform.OS === "android" && {
-        onPermissionRequest: async (request: WebViewPermissionRequest) => {
-          const { resources } = request;
-          logInfo("webview", "permission request", { resources });
-          request.grant(resources);
-        },
-      })}
-      // Encourage Android to respect dark theme at the rendering layer (in addition to page CSS)
-      forceDarkOn={isAndroid && colorScheme === "dark"}
-      onFileDownload={async (e) => {
-        try {
-          const url = e.nativeEvent.downloadUrl;
-          const filename = url.split("/").pop() || "download";
-          const dir = FileSystem.documentDirectory + "downloads/";
-          await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
-          const dest = dir + filename;
-          const { uri } = await FileSystem.downloadAsync(url, dest);
-          if (Platform.OS === "ios") {
-            await Sharing.shareAsync(uri);
-          } else {
-            Alert.alert("Downloaded", filename);
-          }
-        } catch {
-          Alert.alert("Download failed", "Unable to download file.");
-        }
-      }}
-      onMessage={onMessage}
-      onShouldStartLoadWithRequest={(req) => {
-        try {
-          const base = safeParseUrl(baseUrl);
-          const current = safeParseUrl(req.url);
-          if (!base || !current) return true;
-          if (current.host !== base.host) {
-            WebBrowser.openBrowserAsync(req.url);
-            return false;
-          }
-          logDebug("webview", "allow navigation", current.toString());
-          return true;
-        } catch {
-          return true;
-        }
-      }}
-      injectedJavaScriptBeforeContentLoaded={beforeScripts}
-      injectedJavaScript={injected}
-      onLoadEnd={() => {
-        try {
-          logDebug("webview", "onLoadEnd reinject");
-          // Attempt plain reinject
-          webref.current?.injectJavaScript(`${injected};true;`);
-          // Probe the bridge explicitly
-          webref.current?.injectJavaScript(
-            `(function(){try{window.ReactNativeWebView&&window.ReactNativeWebView.postMessage('{"type":"debug","scope":"probe","event":"ping"}')}catch(e){}})();`
-          );
-          // Safe-eval wrapper to catch syntax/runtime errors of the injected bundle
-          const WRAP = `(function(){try{window.ReactNativeWebView.postMessage(JSON.stringify({type:'debug',scope:'probe',event:'injectStart'}));var CODE=${JSON.stringify(injected)}; (new Function('code', 'return eval(code)'))(CODE);}catch(e){try{window.ReactNativeWebView.postMessage(JSON.stringify({type:'debug',scope:'probe',event:'evalError',wrapV:'3',name:String(e&&e.name||''),message:String(e&&e.message||e),stack:String(e&&e.stack||'')}))}catch(_){} }})();`;
-          webref.current?.injectJavaScript(WRAP);
-          // Report whether our guard flag is set in page context
-          webref.current?.injectJavaScript(
-            `(function(){try{var v=!!window.__owui_injected;window.ReactNativeWebView.postMessage(JSON.stringify({type:'debug',scope:'probe',event:'hasInjected',val:v}))}catch(e){}})();`
-          );
-          // Re-assert theme via bootstrap notify if available
-          const APPLY = buildApplyColorSchemeJS(colorScheme === "dark");
-          webref.current?.injectJavaScript(APPLY);
-          // Re-probe theme on each navigation to capture changes from the app
-          injectThemeProbe();
-        } catch (e) {
-          logDebug("webview", "onLoadEnd error", { error: getErrorMessage(e) });
-        }
-      }}
-      onNavigationStateChange={(navState) => {
-        try {
-          logDebug("webview", "nav change", navState.url);
-          webref.current?.injectJavaScript(`${injected};true;`);
-          const WRAP = `(function(){try{window.ReactNativeWebView.postMessage(JSON.stringify({type:'debug',scope:'probe',event:'injectStart'}));var CODE=${JSON.stringify(injected)}; (new Function('code', 'return eval(code)'))(CODE);}catch(e){try{window.ReactNativeWebView.postMessage(JSON.stringify({type:'debug',scope:'probe',event:'evalError',wrapV:'3',name:String(e&&e.name||''),message:String(e&&e.message||e),stack:String(e&&e.stack||'')}))}catch(_){} }})();`;
-          webref.current?.injectJavaScript(WRAP);
-          webref.current?.injectJavaScript(
-            `(function(){try{var v=!!window.__owui_injected;window.ReactNativeWebView.postMessage(JSON.stringify({type:'debug',scope:'probe',event:'hasInjected',val:v}))}catch(e){}})();`
-          );
-          // Re-assert theme on navigation changes
-          const APPLY = buildApplyColorSchemeJS(colorScheme === "dark");
-          webref.current?.injectJavaScript(APPLY);
-          // Re-probe theme on each navigation to capture changes from the app
-          injectThemeProbe();
-        } catch (e) {
-          logDebug("webview", "nav change error", { error: getErrorMessage(e) });
-        }
-      }}
-      onError={(syntheticEvent) => {
-        try {
-          logInfo("webview", "error", syntheticEvent.nativeEvent);
-        } catch (e) {
-          logDebug("webview", "onError handler error", { error: getErrorMessage(e) });
-        }
-      }}
+      // Camera and microphone are requested by the system when the page first uses them.
+      mediaCapturePermissionGrantType="grantIfSameHostElsePrompt"
+      forceDarkOn={dark}
       allowsBackForwardNavigationGestures
       startInLoadingState
+      // The second is a safety net for Android, where the first can run late or not at all.
+      // The script installs itself only once per page.
+      injectedJavaScriptBeforeContentLoaded={script}
+      injectedJavaScript={script}
+      onMessage={onMessage}
+      onLoadStart={(e) => {
+        if (!e.nativeEvent.url.includes("#")) disconnectPage();
+      }}
+      onShouldStartLoadWithRequest={(req) => {
+        if (approval?.isCallback(req.url)) {
+          onApproved(req.url);
+          return false;
+        }
+        // Embedded content, such as a video in a chat, stays where it is.
+        if (req.isTopFrame === false) return true;
+        const url = safeParseUrl(req.url);
+        if (!url || !/^https?:$/.test(url.protocol)) return req.url.startsWith("about:");
+        if (url.host === host) {
+          // Single sign-on, or a proxy in front of the server, may redirect to another site to
+          // sign in. That ends when one of the server's own pages loads.
+          signingIn.current = true;
+          return true;
+        }
+        if (signingIn.current) return true;
+        void WebBrowser.openBrowserAsync(req.url);
+        return false;
+      }}
+      // iOS only; Android's download manager handles these itself. The page fetches the file,
+      // because a request from here would lack its session.
+      onFileDownload={({ nativeEvent: { downloadUrl } }) => {
+        const name = safeParseUrl(downloadUrl)?.pathname.split("/").pop();
+        inject(downloadScript(downloadUrl, name || "download"));
+      }}
+      onError={({ nativeEvent }) => {
+        // Android can start loading the callback before we have answered.
+        if (approval?.isCallback(nativeEvent.url)) onApproved(nativeEvent.url);
+        else onLoadFailed();
+      }}
+      onHttpError={({ nativeEvent }) => {
+        if (nativeEvent.statusCode >= 502 && safeParseUrl(nativeEvent.url)?.host === host) {
+          onLoadFailed();
+        }
+      }}
+      // A crashed page leaves a blank screen until it is reloaded.
+      onContentProcessDidTerminate={() => webref.current?.reload()}
     />
   );
+}
+
+/** Files are handed straight to the share sheet, so the copy we keep can be temporary. */
+async function downloadPath(name: unknown): Promise<string> {
+  const dir = `${FileSystem.cacheDirectory}downloads/`;
+  await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
+  return dir + encodeURIComponent(sanitizeFilename(name));
 }

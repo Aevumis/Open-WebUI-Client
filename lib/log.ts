@@ -12,8 +12,12 @@ const LEVEL_ORDER: Record<LogLevel, number> = {
   debug: 3,
 };
 
-let CURRENT_LEVEL: LogLevel = "info";
-let ALLOWED_SCOPES: Set<string> = new Set(["sync", "outbox", "cache", "webview", "webviewDrain"]);
+// In production builds, default to "warn" so hosts, chat IDs, and sync metadata
+// aren't written to the device console. Dev builds keep verbose "info" logging.
+// setLogConfig() can still override this at runtime.
+const IS_DEV = typeof __DEV__ !== "undefined" && __DEV__;
+let CURRENT_LEVEL: LogLevel = IS_DEV ? "info" : "warn";
+let ALLOWED_SCOPES: Set<string> = new Set(["*"]);
 
 export function setLogConfig(config: { level?: LogLevel; scopes?: string[] }) {
   if (config.level) CURRENT_LEVEL = config.level;
@@ -30,7 +34,6 @@ function shouldLog(scope: string, level: LogLevel): boolean {
 export function log(scope: string, level: LogLevel, ...args: unknown[]) {
   if (!shouldLog(scope, level)) return;
   try {
-    // eslint-disable-next-line no-console
     console.log(`[${scope}]`, ...args);
   } catch {
     // Fallback if console.log fails (e.g. in some weird environments)

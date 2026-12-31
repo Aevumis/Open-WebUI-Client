@@ -38,3 +38,6 @@ yarn-error.*
 
 app-example
 *.apk
+
+# Bundled contract tests
+contract/.build/

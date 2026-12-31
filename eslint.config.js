@@ -16,6 +16,14 @@ module.exports = defineConfig([
   },
   prettierConfig,
   {
-    ignores: ["dist/*"],
+    files: ["jest-setup.js", "__mocks__/**"],
+    languageOptions: { globals: { jest: "readonly" } },
+  },
+  {
+    files: ["scripts/**/*.js", "contract/**/*.js"],
+    languageOptions: { globals: { __dirname: "readonly" } },
+  },
+  {
+    ignores: ["dist/*", "app-example/*", "lib/generated/*", "contract/.build/*", "expo-env.d.ts"],
   },
 ]);

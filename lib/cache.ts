@@ -1,5 +1,6 @@
-import * as FileSystem from "expo-file-system/legacy";
+import { chatUpdatedAt, searchableText } from "./chat-content";
 import { CACHE_EVICTION_TARGET, CACHE_MAX_SIZE_BYTES } from "./constants";
+import { getDb, writeTx } from "./db";
 import { ConversationData } from "./types";
 import { safeParseUrl } from "./url-utils";
 
@@ -14,166 +15,129 @@ export type CacheIndexItem = {
   key: string; // host/id
   id: string;
   host: string;
-  lastAccess: number;
-  size: number;
-  title?: string;
+  title: string | null;
+  updatedAt: number;
 };
 
-const ROOT = FileSystem.documentDirectory + "openwebui-cache/";
-const INDEX_PATH = ROOT + "index.json";
+const INDEX_COLUMNS = "host || '/' || id AS key, host, id, title, updated_at AS updatedAt";
 
-let evictionInProgress = false;
-
-async function ensureDir(path: string) {
-  await FileSystem.makeDirectoryAsync(path, { intermediates: true }).catch(() => {});
+export function chatIdFromUrl(url: string): string | null {
+  const match = safeParseUrl(url)?.pathname.match(/\/api\/v1\/chats\/([0-9a-fA-F-]+)$/);
+  return match?.[1] ?? null;
 }
 
-async function readJSON<T>(path: string): Promise<T | null> {
-  try {
-    const s = await FileSystem.readAsStringAsync(path);
-    return JSON.parse(s) as T;
-  } catch {
-    return null;
-  }
-}
+/**
+ * Stores a conversation, replacing any older copy, and keeps the cache within its size limit.
+ * @param minUpdatedAt - Timestamp from the chat list, if newer than the one in the payload
+ */
+export async function cacheApiResponse(host: string, entry: CachedEntry, minUpdatedAt = 0) {
+  const id = chatIdFromUrl(entry.url);
+  if (!id || !entry.data || typeof entry.data !== "object") return;
+  const title = entry.title || entry.data.title || entry.data.chat?.title || null;
+  const json = JSON.stringify(entry);
+  const updatedAt = Math.max(chatUpdatedAt(entry.data, entry.capturedAt), minUpdatedAt);
 
-async function writeJSON(path: string, value: unknown) {
-  await FileSystem.writeAsStringAsync(path, JSON.stringify(value));
-}
-
-function entryPath(host: string, id: string) {
-  return `${ROOT}${host}/conversations/${id}.json`;
-}
-
-function parseIdFromUrl(url: string) {
-  const u = safeParseUrl(url);
-  if (u) {
-    const parts = u.pathname.split("/").filter(Boolean);
-    const idx = parts.findIndex((p) =>
-      /(conversation|conversations|chat|thread|messages)/i.test(p)
+  await writeTx(async (db) => {
+    await db.runAsync(
+      `INSERT INTO chats (host, id, title, updated_at, last_access, size, entry)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (host, id) DO UPDATE SET
+         title = COALESCE(excluded.title, title), updated_at = excluded.updated_at,
+         last_access = excluded.last_access, size = excluded.size, entry = excluded.entry`,
+      [host, id, title, updatedAt, Date.now(), json.length, json]
     );
-    const id = parts[idx + 1];
-    if (idx >= 0 && id) return id;
-  }
-  return String(Math.random()).slice(2);
-}
-
-/**
- * Caches an API response to the local file system and updates the LRU index.
- * @param host - The server host the data belongs to
- * @param entry - The data to cache
- */
-export async function cacheApiResponse(host: string, entry: CachedEntry) {
-  const id = parseIdFromUrl(entry.url);
-  const path = entryPath(host, id);
-  const dir = path.slice(0, path.lastIndexOf("/"));
-  await ensureDir(dir);
-  await writeJSON(path, entry);
-  await touchIndex(host, id, entry.title);
-  await enforceLimit();
-}
-
-/**
- * Reads a cached API response from the file system.
- * @param host - The server host
- * @param id - The unique conversation/chat ID
- * @returns The cached entry or null if not found
- */
-export async function readCachedEntry(host: string, id: string): Promise<CachedEntry | null> {
-  const path = entryPath(host, id);
-  const data = await readJSON<CachedEntry>(path);
-  return data;
-}
-
-/**
- * Returns the full list of items in the cache index, sorted by most recent access.
- * @returns Array of cache index items
- */
-export async function getCacheIndex(): Promise<CacheIndexItem[]> {
-  const idx = (await readJSON<Record<string, CacheIndexItem>>(INDEX_PATH)) || {};
-  return Object.values(idx).sort((a, b) => b.lastAccess - a.lastAccess);
-}
-
-/**
- * Recalculates the total cache size by checking the actual file system.
- * Removes index entries for files that no longer exist.
- * @returns Promise resolving to the actual total size in bytes
- */
-export async function recalculateSize(): Promise<number> {
-  const idx = (await readJSON<Record<string, CacheIndexItem>>(INDEX_PATH)) || {};
-  let actualSize = 0;
-  let changed = false;
-
-  for (const [key, meta] of Object.entries(idx)) {
-    try {
-      const info = await FileSystem.getInfoAsync(entryPath(meta.host, meta.id));
-      if (info.exists) {
-        if (info.size !== meta.size) {
-          meta.size = info.size || 0;
-          changed = true;
-        }
-        actualSize += meta.size;
-      } else {
-        // File missing, remove from index
-        delete idx[key];
-        changed = true;
-      }
-    } catch {
-      // Skip error checking for individual files
+    const row = await db.getFirstAsync<{ rid: number; title: string | null }>(
+      "SELECT rid, title FROM chats WHERE host = ? AND id = ?",
+      [host, id]
+    );
+    if (row) {
+      await db.runAsync("DELETE FROM chats_fts WHERE rowid = ?", [row.rid]);
+      await db.runAsync("INSERT INTO chats_fts (rowid, title, body) VALUES (?, ?, ?)", [
+        row.rid,
+        row.title ?? "",
+        searchableText(entry.data),
+      ]);
     }
-  }
 
-  if (changed) {
-    await writeJSON(INDEX_PATH, idx);
-  }
-  return actualSize;
-}
-
-async function touchIndex(host: string, id: string, title?: string) {
-  const key = `${host}/${id}`;
-  const idx = (await readJSON<Record<string, CacheIndexItem>>(INDEX_PATH)) || {};
-  const stat = await FileSystem.getInfoAsync(entryPath(host, id));
-  const size = stat.exists ? (stat.size ?? 0) : 0;
-  idx[key] = {
-    key,
-    id,
-    host,
-    lastAccess: Date.now(),
-    size,
-    title: title || idx[key]?.title,
-  };
-  await ensureDir(ROOT);
-  await writeJSON(INDEX_PATH, idx);
-}
-
-async function totalSize(idx: Record<string, CacheIndexItem>) {
-  return Object.values(idx).reduce((sum, it) => sum + (it.size || 0), 0);
-}
-
-async function enforceLimit() {
-  if (evictionInProgress) return;
-  evictionInProgress = true;
-  try {
-    const idx = (await readJSON<Record<string, CacheIndexItem>>(INDEX_PATH)) || {};
-    let size = await totalSize(idx);
+    const total = await db.getFirstAsync<{ size: number | null }>(
+      "SELECT SUM(size) AS size FROM chats"
+    );
+    let size = total?.size ?? 0;
     if (size <= CACHE_MAX_SIZE_BYTES) return;
-
-    // LRU eviction
-    const items = Object.values(idx).sort((a, b) => a.lastAccess - b.lastAccess);
-    const targetSize = CACHE_MAX_SIZE_BYTES * CACHE_EVICTION_TARGET;
-
-    for (const it of items) {
-      if (size <= targetSize) break;
-      try {
-        await FileSystem.deleteAsync(entryPath(it.host, it.id), { idempotent: true });
-        size -= it.size || 0;
-        delete idx[it.key];
-      } catch {
-        // Continue with next file if deletion fails
-      }
+    const oldest = await db.getAllAsync<{ rid: number; size: number }>(
+      "SELECT rid, size FROM chats ORDER BY last_access"
+    );
+    for (const it of oldest) {
+      if (size <= CACHE_MAX_SIZE_BYTES * CACHE_EVICTION_TARGET) break;
+      await db.runAsync("DELETE FROM chats_fts WHERE rowid = ?", [it.rid]);
+      await db.runAsync("DELETE FROM chats WHERE rid = ?", [it.rid]);
+      size -= it.size;
     }
-    await writeJSON(INDEX_PATH, idx);
-  } finally {
-    evictionInProgress = false;
+  });
+}
+
+export async function readCachedEntry(host: string, id: string): Promise<CachedEntry | null> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ entry: string }>(
+    "SELECT entry FROM chats WHERE host = ? AND id = ?",
+    [host, id]
+  );
+  if (!row) return null;
+  await writeTx((tx) =>
+    tx.runAsync("UPDATE chats SET last_access = ? WHERE host = ? AND id = ?", [
+      Date.now(),
+      host,
+      id,
+    ])
+  );
+  return JSON.parse(row.entry) as CachedEntry;
+}
+
+/** Cached chats, most recently updated first. */
+export async function getCacheIndex(): Promise<CacheIndexItem[]> {
+  const db = await getDb();
+  return db.getAllAsync<CacheIndexItem>(
+    `SELECT ${INDEX_COLUMNS} FROM chats ORDER BY updated_at DESC`
+  );
+}
+
+/** Finds chats whose title or messages contain the query. */
+export async function searchCache(query: string): Promise<CacheIndexItem[]> {
+  const q = query.trim();
+  if (!q) return getCacheIndex();
+  const db = await getDb();
+  // The trigram index can't match fewer than three characters.
+  if ([...q].length < 3) {
+    const like = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
+    return db.getAllAsync<CacheIndexItem>(
+      `SELECT ${INDEX_COLUMNS} FROM chats WHERE title LIKE ? ESCAPE '\\' ORDER BY updated_at DESC`,
+      [like]
+    );
   }
+  return db.getAllAsync<CacheIndexItem>(
+    `SELECT ${INDEX_COLUMNS} FROM chats
+     WHERE rid IN (SELECT rowid FROM chats_fts WHERE chats_fts MATCH ?)
+     ORDER BY updated_at DESC`,
+    [`"${q.replace(/"/g, '""')}"`]
+  );
+}
+
+/** Updated-at timestamps of everything cached for a host, keyed by chat id. */
+export async function getCachedVersions(host: string): Promise<Map<string, number>> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{ id: string; updated_at: number }>(
+    "SELECT id, updated_at FROM chats WHERE host = ?",
+    [host]
+  );
+  return new Map(rows.map((r) => [r.id, r.updated_at]));
+}
+
+export async function clearHostCache(host: string): Promise<void> {
+  await writeTx(async (db) => {
+    await db.runAsync(
+      "DELETE FROM chats_fts WHERE rowid IN (SELECT rid FROM chats WHERE host = ?)",
+      [host]
+    );
+    await db.runAsync("DELETE FROM chats WHERE host = ?", [host]);
+  });
 }
