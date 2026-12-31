@@ -17,7 +17,7 @@ const LEVEL_ORDER: Record<LogLevel, number> = {
 // setLogConfig() can still override this at runtime.
 const IS_DEV = typeof __DEV__ !== "undefined" && __DEV__;
 let CURRENT_LEVEL: LogLevel = IS_DEV ? "info" : "warn";
-let ALLOWED_SCOPES: Set<string> = new Set(["sync", "outbox", "cache", "webview", "webviewDrain"]);
+let ALLOWED_SCOPES: Set<string> = new Set(["*"]);
 
 export function setLogConfig(config: { level?: LogLevel; scopes?: string[] }) {
   if (config.level) CURRENT_LEVEL = config.level;
@@ -34,7 +34,6 @@ function shouldLog(scope: string, level: LogLevel): boolean {
 export function log(scope: string, level: LogLevel, ...args: unknown[]) {
   if (!shouldLog(scope, level)) return;
   try {
-    // eslint-disable-next-line no-console
     console.log(`[${scope}]`, ...args);
   } catch {
     // Fallback if console.log fails (e.g. in some weird environments)

@@ -1,0 +1,278 @@
+import NetInfo from "@react-native-community/netinfo";
+import {
+  OUTBOX_POLL_INTERVAL,
+  PROBE_INTERVAL_OFFLINE,
+  PROBE_INTERVAL_ONLINE,
+  SYNC_INTERVAL,
+  SYNC_RETRY_INTERVAL,
+} from "./constants";
+import { getErrorMessage } from "./error-utils";
+import { warn as logWarn } from "./log";
+import { countOutbox, drain, enqueue } from "./outbox";
+import { probeServer } from "./reachability";
+import { getSettings } from "./settings";
+import { getLastSyncTime, syncServer, type SyncProgress, type SyncResult } from "./sync";
+import { clearToken, getToken, setToken } from "./tokens";
+import { getTransport } from "./transport";
+import { OutboxBody } from "./types";
+import { safeGetHost } from "./url-utils";
+
+export type EngineState = {
+  connection: "checking" | "online" | "offline";
+  sync:
+    | { status: "idle" }
+    | { status: "syncing"; progress: SyncProgress | null }
+    | { status: "partial"; failed: number }
+    | { status: "error"; error: string };
+  lastSyncAt: number | null;
+  /** The server needs a sign-in before we can sync or send. */
+  needsSignIn: boolean;
+  pending: number;
+  failed: number;
+};
+
+export type EngineEvent = { type: "sent"; count: number } | { type: "sendFailed"; count: number };
+
+/**
+ * Owns everything that happens in the background for one server: whether it is reachable, keeping
+ * the offline copy fresh, and sending queued messages. Screens only read its state and call it.
+ */
+export class ServerEngine {
+  private state: EngineState = {
+    connection: "checking",
+    sync: { status: "idle" },
+    lastSyncAt: null,
+    needsSignIn: false,
+    pending: 0,
+    failed: 0,
+  };
+  private listeners = new Set<() => void>();
+  private eventListeners = new Set<(e: EngineEvent) => void>();
+  private users = 0;
+  private stopNetInfo: (() => void) | null = null;
+  private probeTimer: ReturnType<typeof setTimeout> | null = null;
+  private outboxTimer: ReturnType<typeof setTimeout> | null = null;
+  private syncTimer: ReturnType<typeof setTimeout> | null = null;
+  private probing: Promise<void> | null = null;
+  private syncing: Promise<SyncResult> | null = null;
+
+  constructor(
+    readonly baseUrl: string,
+    readonly host: string
+  ) {}
+
+  getState = (): EngineState => this.state;
+
+  subscribe = (fn: () => void): (() => void) => {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  };
+
+  onEvent(fn: (e: EngineEvent) => void): () => void {
+    this.eventListeners.add(fn);
+    return () => this.eventListeners.delete(fn);
+  }
+
+  private set(patch: Partial<EngineState>) {
+    this.state = { ...this.state, ...patch };
+    this.listeners.forEach((fn) => fn());
+  }
+
+  private emit(e: EngineEvent) {
+    this.eventListeners.forEach((fn) => fn(e));
+  }
+
+  /** Keeps the engine running until the returned function is called. */
+  start(): () => void {
+    if (this.users++ === 0) {
+      void this.refresh();
+      this.stopNetInfo = NetInfo.addEventListener((net) => {
+        // No network at all is certain; anything else needs the server's own answer.
+        if (net.isConnected === false) this.setConnection("offline");
+        else void this.checkConnection();
+      });
+      void this.checkConnection();
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      if (--this.users > 0) return;
+      this.stopNetInfo?.();
+      this.stopNetInfo = null;
+      for (const t of [this.probeTimer, this.outboxTimer, this.syncTimer]) if (t) clearTimeout(t);
+      this.probeTimer = this.outboxTimer = this.syncTimer = null;
+    };
+  }
+
+  /** Re-reads stored counts, e.g. after the outbox screen changed something. */
+  async refresh(): Promise<void> {
+    const [{ pending, failed }, lastSyncAt] = await Promise.all([
+      countOutbox(this.host),
+      getLastSyncTime(this.host),
+    ]);
+    this.set({ pending, failed, lastSyncAt });
+  }
+
+  checkConnection(): Promise<void> {
+    this.probing ??= (async () => {
+      const { reachable } = await probeServer(this.baseUrl);
+      this.probing = null;
+      this.setConnection(reachable ? "online" : "offline");
+    })();
+    return this.probing;
+  }
+
+  private setConnection(connection: "online" | "offline") {
+    const cameOnline = connection === "online" && this.state.connection !== "online";
+    if (connection !== this.state.connection) this.set({ connection });
+    if (this.users === 0) return;
+    if (this.probeTimer) clearTimeout(this.probeTimer);
+    this.probeTimer = setTimeout(
+      () => void this.checkConnection(),
+      connection === "online" ? PROBE_INTERVAL_ONLINE : PROBE_INTERVAL_OFFLINE
+    );
+    if (cameOnline) this.catchUp();
+  }
+
+  private catchUp() {
+    void this.drainNow();
+    void this.autoSync();
+  }
+
+  /** The WebView has a signed-in page we can make requests through. */
+  pageReady() {
+    this.set({ needsSignIn: false });
+    if (this.state.connection === "online") this.catchUp();
+  }
+
+  /** The WebView is showing the sign-in page. */
+  signedOut() {
+    this.set({ needsSignIn: true });
+  }
+
+  async tokenCaptured(token: string): Promise<void> {
+    if ((await getToken(this.host)) === token && !this.state.needsSignIn) return;
+    await setToken(this.host, token);
+    this.set({ needsSignIn: false });
+    if (this.state.connection === "online") this.catchUp();
+  }
+
+  async queueMessage(chatId: string, body: OutboxBody): Promise<void> {
+    await enqueue(this.host, { chatId, body });
+    await this.refresh();
+    // The page may have noticed the outage before we did.
+    void this.checkConnection();
+    this.scheduleDrain();
+  }
+
+  async drainNow(): Promise<void> {
+    if (this.state.connection !== "online") return;
+    try {
+      const api = await getTransport(this.baseUrl);
+      if (!api) return;
+      const r = await drain(this.host, api);
+      if (r.sent) this.emit({ type: "sent", count: r.sent });
+      if (r.failed) this.emit({ type: "sendFailed", count: r.failed });
+      if (r.stopped === "auth") await this.sessionRejected(api.kind);
+      if (r.stopped === "offline") void this.checkConnection();
+    } catch (e) {
+      logWarn("outbox", "drain failed", { error: getErrorMessage(e) });
+    } finally {
+      await this.refresh();
+      this.scheduleDrain();
+    }
+  }
+
+  private scheduleDrain() {
+    if (this.outboxTimer) clearTimeout(this.outboxTimer);
+    this.outboxTimer = null;
+    if (this.users === 0 || this.state.pending === 0) return;
+    this.outboxTimer = setTimeout(() => void this.drainNow(), OUTBOX_POLL_INTERVAL);
+  }
+
+  private async autoSync() {
+    if ((await getSettings(this.host)).fullSyncOnLoad) await this.syncNow();
+  }
+
+  /** Updates the offline copy. Concurrent calls share one run. */
+  syncNow(opts: { force?: boolean } = {}): Promise<SyncResult> {
+    this.syncing ??= this.runSync(opts).finally(() => {
+      this.syncing = null;
+    });
+    return this.syncing;
+  }
+
+  private async runSync(opts: { force?: boolean }): Promise<SyncResult> {
+    const api = await getTransport(this.baseUrl);
+    if (!api) {
+      return { ok: false, reason: "auth", error: "Open the server and sign in to sync" };
+    }
+    this.set({ sync: { status: "syncing", progress: null } });
+    let result: SyncResult;
+    try {
+      result = await syncServer(this.baseUrl, this.host, api, {
+        ...opts,
+        onProgress: (progress) => this.set({ sync: { status: "syncing", progress } }),
+      });
+    } catch (e) {
+      result = { ok: false, reason: "server", error: getErrorMessage(e) };
+    }
+
+    if (!result.ok) {
+      this.set({ sync: { status: "error", error: result.error } });
+      if (result.reason === "auth") await this.sessionRejected(api.kind);
+      if (result.reason === "offline") void this.checkConnection();
+    } else {
+      this.set({
+        needsSignIn: false,
+        sync: result.failed ? { status: "partial", failed: result.failed } : { status: "idle" },
+      });
+      await this.refresh();
+    }
+
+    if (this.syncTimer) clearTimeout(this.syncTimer);
+    this.syncTimer = null;
+    if (this.users > 0) {
+      const healthy = result.ok && result.failed === 0;
+      this.syncTimer = setTimeout(
+        () => {
+          if (this.state.connection === "online") void this.autoSync();
+        },
+        healthy ? SYNC_INTERVAL : SYNC_RETRY_INTERVAL
+      );
+    }
+    return result;
+  }
+
+  private async sessionRejected(kind: "native" | "page") {
+    // The page's own session may outlive the token we captured from it, so try that before asking.
+    if (kind === "native") {
+      await clearToken(this.host);
+      if (await getTransport(this.baseUrl)) {
+        // Deferred, because the sync or drain that called us is still finishing.
+        setTimeout(() => this.catchUp(), 0);
+        return;
+      }
+    }
+    this.set({ needsSignIn: true });
+  }
+}
+
+const engines = new Map<string, ServerEngine>();
+
+/** The single engine for a server. */
+export function getEngine(baseUrl: string): ServerEngine | null {
+  const host = safeGetHost(baseUrl);
+  if (!host) return null;
+  let engine = engines.get(host);
+  if (!engine || engine.baseUrl !== baseUrl) {
+    engine = new ServerEngine(baseUrl, host);
+    engines.set(host, engine);
+  }
+  return engine;
+}
+
+export function forgetEngine(host: string) {
+  engines.delete(host);
+}

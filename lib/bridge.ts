@@ -1,0 +1,92 @@
+import { PAGE_SCRIPT } from "./generated/page-script";
+
+export type PageConfig = {
+  host: string;
+  /** Proves a message came from our script rather than, say, an HTML preview inside a chat. */
+  nonce: string;
+  online: boolean;
+  dark: boolean;
+};
+
+export type PageMessage =
+  | { type: "installed" }
+  | { type: "ready" }
+  | { type: "signedOut" }
+  | { type: "log"; event: string; detail?: string }
+  | { type: "authToken"; token: string }
+  | {
+      type: "queueMessage";
+      chatId: string;
+      body: Record<string, unknown> | { uiText: string };
+    }
+  | { type: "cannotQueue" }
+  | { type: "cacheResponse"; url: string; data: unknown }
+  | { type: "downloadBlob"; filename: string; mime: string; base64: string }
+  | { type: "downloadFailed"; detail: string }
+  | { type: "externalLink"; url: string }
+  | { type: "swStatus"; hasSW: boolean }
+  | { type: "apiResponse"; id: string; status: number; body: string };
+
+const isString = (v: unknown): v is string => typeof v === "string";
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+const VALID: { [T in PageMessage["type"]]: (m: Record<string, unknown>) => boolean } = {
+  installed: () => true,
+  ready: () => true,
+  signedOut: () => true,
+  log: (m) => isString(m.event),
+  authToken: (m) => isString(m.token) && m.token.length > 0,
+  queueMessage: (m) =>
+    isString(m.chatId) &&
+    /^[0-9a-fA-F-]+$/.test(m.chatId) &&
+    isObject(m.body) &&
+    (!("uiText" in m.body) || isString(m.body.uiText)),
+  cannotQueue: () => true,
+  cacheResponse: (m) => isString(m.url) && isObject(m.data),
+  downloadBlob: (m) => isString(m.filename) && isString(m.mime) && isString(m.base64),
+  downloadFailed: (m) => isString(m.detail),
+  externalLink: (m) => isString(m.url) && /^https?:\/\//i.test(m.url),
+  swStatus: (m) => typeof m.hasSW === "boolean",
+  apiResponse: (m) => isString(m.id) && typeof m.status === "number" && isString(m.body),
+};
+
+/** Returns the message, or null if it is malformed or didn't come from our script. */
+export function parsePageMessage(raw: string, nonce: string): PageMessage | null {
+  let m: unknown;
+  try {
+    m = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!isObject(m) || m.nonce !== nonce || !isString(m.type)) return null;
+  if (!Object.prototype.hasOwnProperty.call(VALID, m.type)) return null;
+  const { nonce: _, ...message } = m;
+  return VALID[m.type as PageMessage["type"]](m) ? (message as PageMessage) : null;
+}
+
+/** JSON is valid JavaScript, except that these separators end a line in older engines. */
+const js = (v: unknown) =>
+  JSON.stringify(v)
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+
+export const pageScript = (config: PageConfig) => `${PAGE_SCRIPT}(${js(config)});true;`;
+export const setOnlineScript = (v: boolean) => `window.__owui&&window.__owui.setOnline(${v});true;`;
+export const setDarkScript = (v: boolean) => `window.__owui&&window.__owui.setDark(${v});true;`;
+export const downloadScript = (url: string, filename: string) =>
+  `window.__owui&&window.__owui.download(${js(url)},${js(filename)});true;`;
+export const requestScript = (
+  id: string,
+  path: string,
+  method: string,
+  body: unknown,
+  timeoutMs: number
+) =>
+  `window.__owui&&window.__owui.request(${[
+    js(id),
+    js(path),
+    js(method),
+    body === undefined ? "null" : js(JSON.stringify(body)),
+    timeoutMs,
+  ].join(",")});true;`;

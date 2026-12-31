@@ -1,0 +1,16 @@
+## Context
+
+Open WebUI's chat API differs between versions. From 0.9 the server stores the user message; before that the client must. From 0.14 browser sessions are httpOnly cookies renewed by the page, and the server refuses to turn them into bearer tokens.
+
+## Decisions
+
+- **Two transports behind one interface.** Native fetch where a token exists, fetch inside the page otherwise. We don't try to extract cookies: the server is designed to prevent that.
+- **Sending is keyed on the reply id**, chosen when the message is queued. Checking the user message instead would treat an offline "regenerate" as already sent.
+- **Failed messages stay** until the user acts. Losing what someone wrote is worse than a full outbox.
+- **SQLite** instead of JSON files, for atomic writes and message-text search (trigram index, works across languages).
+- **Contract tests** run on 0.14.3 and 0.6.30, one version for each protocol.
+
+## Risks
+
+- The page script depends on Open WebUI's markup. The contract tests detect changes only for the versions they run.
+- On 0.14 nothing can sync or send unless the page is open, which also rules out background sync there.

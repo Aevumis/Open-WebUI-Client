@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 2025-09-08
+Last updated: 2026-12-30
 
 This project, "Open WebUI Client", is an open-source mobile application. We care about user privacy and designed the app with an offline-first architecture.
 
@@ -11,7 +11,7 @@ This project, "Open WebUI Client", is an open-source mobile application. We care
 
 ## What the app does on your device
 
-- Stores configuration, authentication tokens for servers you add, and cached conversation data locally on your device. This data remains on-device unless you explicitly remove it or uninstall the app.
+- Stores configuration, cached conversations and queued messages locally on your device, and authentication tokens in the system's secure storage (Keychain on iOS, Keystore-encrypted storage on Android). This data remains on-device unless you explicitly remove it or uninstall the app.
 - May request device permissions (e.g., microphone, camera, location) to enable features surfaced by the embedded web app. Permission prompts are system-managed and optional.
 
 ## What is sent over the network
@@ -26,7 +26,8 @@ This project, "Open WebUI Client", is an open-source mobile application. We care
 
 ## Security
 
-- Sensitive tokens are stored using platform storage (e.g., AsyncStorage) appropriate for this application class. You can clear data by removing servers or uninstalling the app.
+- Authentication tokens are kept in the system's secure storage. Cached conversations and queued messages are in the app's private storage and are not separately encrypted.
+- Removing a server deletes its token, saved chats and queued messages from the device. The sign-in cookies of the embedded browser are kept until you sign out or uninstall the app.
 - Use HTTPS endpoints for your Open WebUI servers to protect data in transit.
 
 ## Your choices

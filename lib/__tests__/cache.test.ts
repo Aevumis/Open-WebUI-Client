@@ -1,105 +1,72 @@
-import * as FileSystem from "expo-file-system/legacy";
+import * as constants from "../constants";
+import {
+  cacheApiResponse,
+  clearHostCache,
+  getCacheIndex,
+  readCachedEntry,
+  searchCache,
+} from "../cache";
+import { resetDbForTests } from "../db";
 
-jest.mock("expo-file-system/legacy", () => ({
-  documentDirectory: "file://mock-directory/",
-  makeDirectoryAsync: jest.fn().mockResolvedValue(undefined),
-  readAsStringAsync: jest.fn().mockResolvedValue(""),
-  writeAsStringAsync: jest.fn().mockResolvedValue(undefined),
-  deleteAsync: jest.fn().mockResolvedValue(undefined),
-  getInfoAsync: jest.fn().mockResolvedValue({ exists: false }),
-}));
+const HOST = "a.example.com";
+const put = (id: string, title: string, text: string, host = HOST, updated_at = 1_700_000_000) =>
+  cacheApiResponse(host, {
+    url: `https://${host}/api/v1/chats/${id}`,
+    capturedAt: 1,
+    data: {
+      id,
+      title,
+      updated_at,
+      chat: { history: { messages: { m: { id: "m", role: "user", content: text } } } },
+    },
+  });
+const ids = async (q: string) => (await searchCache(q)).map((c) => c.id);
 
-import { cacheApiResponse, getCacheIndex, readCachedEntry, recalculateSize } from "../cache";
-jest.mock("../url-utils", () => ({
-  safeParseUrl: (url: string) => {
-    try {
-      return new URL(url);
-    } catch {
-      return null;
+beforeEach(() => resetDbForTests());
+
+it("replaces a chat instead of duplicating it", async () => {
+  await put("a1", "Old", "one");
+  await put("a1", "New", "two");
+  const index = await getCacheIndex();
+  expect(index).toHaveLength(1);
+  expect(index[0]).toMatchObject({ title: "New", updatedAt: 1_700_000_000_000 });
+  expect(await ids("one")).toEqual([]);
+});
+
+it("searches message text and titles, in any script, treating input literally", async () => {
+  await put("a1", "Travel", 'Book the "Shinkansen" to 京都の旅館');
+  await put("a2", "Recipes 100%", "Pasta");
+  expect(await ids("shinkan")).toEqual(["a1"]);
+  expect(await ids("京都の")).toEqual(["a1"]);
+  expect(await ids('"Shinkansen" to')).toEqual(["a1"]);
+  expect(await ids("recipes")).toEqual(["a2"]);
+  expect(await ids("0%")).toEqual(["a2"]); // too short for the text index: titles only
+  expect(await ids("OR")).toEqual([]);
+});
+
+it("clears one host without touching another", async () => {
+  await put("a1", "Mine", "shared words");
+  await put("b1", "Other", "shared words", "b.example.com");
+  await clearHostCache(HOST);
+  expect(await ids("shared words")).toEqual(["b1"]);
+});
+
+it("evicts the least recently read chats when over the size limit", async () => {
+  const clock = jest.spyOn(Date, "now");
+  const restore = Object.getOwnPropertyDescriptor(constants, "CACHE_MAX_SIZE_BYTES")!;
+  Object.defineProperty(constants, "CACHE_MAX_SIZE_BYTES", { value: 3000, configurable: true });
+  try {
+    for (const [i, id] of ["a1", "a2"].entries()) {
+      clock.mockReturnValue(1000 + i);
+      await put(id, id, "x".repeat(1000));
     }
-  },
-}));
-
-describe("cache", () => {
-  const host = "example.com";
-  const mockId = "chat-123";
-  const mockUrl = `https://${host}/api/v1/chats/${mockId}`;
-  const mockEntry = {
-    url: mockUrl,
-    capturedAt: 1000,
-    data: { id: mockId, title: "Test Chat" },
-    title: "Test Chat",
-  };
-
-  beforeEach(() => {
-    jest.clearAllMocks();
-    (FileSystem.readAsStringAsync as jest.Mock).mockResolvedValue(null);
-  });
-
-  describe("cacheApiResponse", () => {
-    it("should write entry to file system and update index", async () => {
-      (FileSystem.getInfoAsync as jest.Mock).mockResolvedValue({ exists: true, size: 100 });
-      (FileSystem.readAsStringAsync as jest.Mock).mockResolvedValue(JSON.stringify({}));
-
-      await cacheApiResponse(host, mockEntry);
-
-      expect(FileSystem.writeAsStringAsync).toHaveBeenCalledWith(
-        expect.stringContaining(mockId),
-        JSON.stringify(mockEntry)
-      );
-      // Index update
-      expect(FileSystem.writeAsStringAsync).toHaveBeenCalledWith(
-        expect.stringContaining("index.json"),
-        expect.stringContaining(mockId)
-      );
-    });
-  });
-
-  describe("readCachedEntry", () => {
-    it("should return cached entry if exists", async () => {
-      (FileSystem.readAsStringAsync as jest.Mock).mockResolvedValue(JSON.stringify(mockEntry));
-
-      const entry = await readCachedEntry(host, mockId);
-      expect(entry).toEqual(mockEntry);
-    });
-
-    it("should return null if entry does not exist", async () => {
-      (FileSystem.readAsStringAsync as jest.Mock).mockRejectedValue(new Error("File not found"));
-
-      const entry = await readCachedEntry(host, mockId);
-      expect(entry).toBeNull();
-    });
-  });
-
-  describe("getCacheIndex", () => {
-    it("should return sorted index items", async () => {
-      const mockIndex = {
-        "host/id1": { key: "host/id1", lastAccess: 100 },
-        "host/id2": { key: "host/id2", lastAccess: 200 },
-      };
-      (FileSystem.readAsStringAsync as jest.Mock).mockResolvedValue(JSON.stringify(mockIndex));
-
-      const index = await getCacheIndex();
-      expect(index[0]!.key).toBe("host/id2");
-      expect(index[1]!.key).toBe("host/id1");
-    });
-  });
-
-  describe("recalculateSize", () => {
-    it("should sum up sizes of existing files", async () => {
-      const mockIndex = {
-        "host/id1": { key: "host/id1", host: "host", id: "id1", size: 50 },
-      };
-      (FileSystem.readAsStringAsync as jest.Mock).mockResolvedValue(JSON.stringify(mockIndex));
-      (FileSystem.getInfoAsync as jest.Mock).mockResolvedValue({ exists: true, size: 100 });
-
-      const totalSize = await recalculateSize();
-      expect(totalSize).toBe(100);
-      // Index should be updated with new size
-      expect(FileSystem.writeAsStringAsync).toHaveBeenCalledWith(
-        expect.stringContaining("index.json"),
-        expect.stringContaining('"size":100')
-      );
-    });
-  });
+    clock.mockReturnValue(2000);
+    await readCachedEntry(HOST, "a1");
+    clock.mockReturnValue(3000);
+    await put("a3", "a3", "x".repeat(1000));
+    expect((await getCacheIndex()).map((c) => c.id).sort()).toEqual(["a1", "a3"]);
+  } finally {
+    clock.mockRestore();
+    Object.defineProperty(constants, "CACHE_MAX_SIZE_BYTES", restore);
+  }
 });

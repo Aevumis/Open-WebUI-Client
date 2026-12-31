@@ -1,277 +1,186 @@
-import NetInfo, { type NetInfoState } from "@react-native-community/netinfo";
 import * as Haptics from "expo-haptics";
-import { router, useLocalSearchParams } from "expo-router";
-import React, { useEffect, useState } from "react";
-import {
-  ActivityIndicator,
-  Alert,
-  Text,
-  TouchableOpacity,
-  useColorScheme,
-  View,
-} from "react-native";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
+import React, { useCallback, useEffect, useState } from "react";
+import { ActivityIndicator, AppState, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import Toast from "react-native-toast-message";
+import { ChatList } from "../components/ChatList";
 import OpenWebUIView from "../components/OpenWebUIView";
-import { getCacheIndex } from "../lib/cache";
-import { getSyncMode, SYNC_INTERVAL } from "../lib/constants";
-import { getErrorMessage } from "../lib/error-utils";
-import { debug as logDebug, info as logInfo } from "../lib/log";
-import { count, drain, getSettings } from "../lib/outbox";
-import { STORAGE_KEYS } from "../lib/storage-keys";
-import { getStorageJSON } from "../lib/storage-utils";
-import { isFullSyncDone, maybeFullSync } from "../lib/sync";
+import { LinkButton, PrimaryButton } from "../components/ui";
+import { useEngineState } from "../hooks/useServerEngine";
+import { getEngine, type EngineState, type ServerEngine } from "../lib/server-engine";
+import { getServers } from "../lib/servers";
+import { useTheme } from "../lib/theme";
 import { ServerItem } from "../lib/types";
-import { safeGetHost } from "../lib/url-utils";
 
 export default function ClientScreen() {
-  const params = useLocalSearchParams<{ id: string }>();
-  const syncMode = getSyncMode();
-  const [url, setUrl] = useState<string | null>(null);
-  const [label, setLabel] = useState<string | undefined>(undefined);
-  const [isOnline, setIsOnline] = useState(true);
-  const [queuedCount, setQueuedCount] = useState(0);
-  const [syncStatus, setSyncStatus] = useState<"checking" | "syncing" | "done" | "disabled">(
-    "checking"
-  );
-  const scheme = useColorScheme();
-  const C =
-    scheme === "dark"
-      ? {
-          bg: "#0b0b0b",
-          cardBg: "#111111",
-          text: "#e5e7eb",
-          textStrong: "#ffffff",
-          separator: "#27272a",
-          primary: "#4fb3d9",
-          textOnPrimary: "#ffffff",
-        }
-      : {
-          bg: "#ffffff",
-          cardBg: "#ffffff",
-          text: "#111827",
-          textStrong: "#000000",
-          separator: "#eeeeee",
-          primary: "#0a7ea4",
-          textOnPrimary: "#ffffff",
-        };
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const C = useTheme();
+  const [server, setServer] = useState<ServerItem | null>(null);
 
   useEffect(() => {
-    try {
-      logInfo("sync", "mode", { mode: syncMode });
-    } catch {}
-    const sub = NetInfo.addEventListener((state: NetInfoState) => {
-      const next = state.isInternetReachable ?? !!state.isConnected;
-      logDebug("net", "change", {
-        isConnected: state.isConnected,
-        isInternetReachable: state.isInternetReachable,
-        effectiveOnline: next,
-      });
-      setIsOnline(next);
+    void getServers().then((list) => {
+      const found = list.find((s) => s.id === id);
+      if (found && getEngine(found.url)) setServer(found);
+      else router.replace("/servers");
     });
-    return () => sub();
-  }, []);
+  }, [id]);
 
-  useEffect(() => {
-    (async () => {
-      const list = await getStorageJSON<ServerItem[]>(STORAGE_KEYS.SERVERS_LIST, []);
-      const s = list.find((x) => x.id === params.id);
-      if (!s) {
-        Alert.alert("Server not found", "Please select a server again.");
-        router.replace("/servers");
-        return;
-      }
-      setUrl(s.url);
-      setLabel(s.label);
-    })();
-  }, [params.id]);
-
-  // Initialize queued count when URL changes
-  useEffect(() => {
-    (async () => {
-      try {
-        if (!url) return;
-        const host = safeGetHost(url);
-        if (host) {
-          const c = await count(host);
-          setQueuedCount(c);
-        }
-      } catch (e) {
-        logDebug("client", "count error", { error: getErrorMessage(e) });
-      }
-    })();
-  }, [url]);
-
-  // Kick off sync and keep retrying periodically until done; also drain outbox each attempt
-  useEffect(() => {
-    if (!url || !isOnline) return;
-    let cancelled = false;
-    let running = false;
-
-    const attempt = async () => {
-      if (running) return;
-      running = true;
-      try {
-        const host = safeGetHost(url);
-        if (host) {
-          const settings = await getSettings(host);
-          if (settings.fullSyncOnLoad) {
-            const done = await isFullSyncDone(url);
-            if (done) {
-              setSyncStatus("done");
-            } else {
-              setSyncStatus("syncing");
-              if (syncMode === "crawler") {
-                logInfo("sync", "crawler-only mode: skip native maybeFullSync");
-              } else {
-                logInfo("sync", "maybeFullSync start");
-                const res = await maybeFullSync(url);
-                if (res) {
-                  logInfo("sync", "fullSync result", res);
-                  setSyncStatus("done");
-                  try {
-                    const idx = await getCacheIndex();
-                    const count = idx.filter((it) => it.host === host).length;
-                    logInfo("cache", "index count for host", { host, count });
-                  } catch (e) {
-                    logDebug("client", "cache index error", { error: getErrorMessage(e) });
-                  }
-                }
-                logInfo("sync", "maybeFullSync done");
-              }
-            }
-          } else {
-            setSyncStatus("disabled");
-            logInfo("sync", "fullSyncOnLoad disabled, skip maybeFullSync");
-          }
-        }
-      } catch (e) {
-        logDebug("client", "sync attempt error", { error: getErrorMessage(e) });
-      }
-      try {
-        logInfo("outbox", "drain start");
-        const dres = await drain(url);
-        logInfo("outbox", "drain result", dres);
-        try {
-          setQueuedCount(dres.remaining);
-        } catch (e) {
-          logDebug("client", "queuedCount update error", { error: String(e) });
-        }
-        try {
-          if (dres.sent > 0) {
-            try {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-            } catch (e) {
-              logDebug("client", "haptics error", { error: String(e) });
-            }
-            Toast.show({ type: "success", text1: `Sent ${dres.sent} queued` });
-          }
-        } catch (e) {
-          logDebug("client", "toast error", { error: String(e) });
-        }
-      } catch (e) {
-        logDebug("client", "drain attempt error", { error: getErrorMessage(e) });
-      }
-      running = false;
-    };
-
-    // Immediate attempt
-    attempt();
-    // Retry every 5s until full sync done
-    const timer = setInterval(async () => {
-      if (cancelled) {
-        clearInterval(timer);
-        return;
-      }
-      try {
-        const host = safeGetHost(url);
-        if (!host) {
-          clearInterval(timer);
-          return;
-        }
-        const settings = await getSettings(host);
-        if (!settings.fullSyncOnLoad) {
-          logInfo("sync", "fullSyncOnLoad disabled, stop retries");
-          clearInterval(timer);
-          return;
-        }
-        const done = await isFullSyncDone(url);
-        if (done) {
-          setSyncStatus("done");
-          logInfo("sync", "fullSync already done, stopping retries");
-          clearInterval(timer);
-          return;
-        }
-      } catch (e) {
-        logDebug("client", "interval check error", { error: getErrorMessage(e) });
-      }
-      await attempt();
-    }, SYNC_INTERVAL);
-
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [url, isOnline]);
-
-  if (!url) {
-    return (
-      <SafeAreaView
-        style={{ flex: 1, alignItems: "center", justifyContent: "center", backgroundColor: C.bg }}
-        edges={["top", "bottom"]}
-      >
-        <ActivityIndicator color={C.primary} />
-        <Text style={{ marginTop: 8, color: C.text }}>Loading…</Text>
-      </SafeAreaView>
-    );
-  }
-
+  const engine = server && getEngine(server.url);
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: C.bg }} edges={["top", "bottom"]}>
+      {server && engine ? (
+        <Client key={server.id} server={server} engine={engine} />
+      ) : (
+        <ActivityIndicator style={{ flex: 1 }} color={C.accent} />
+      )}
+    </SafeAreaView>
+  );
+}
+
+function Client({ server, engine }: { server: ServerItem; engine: ServerEngine }) {
+  const C = useTheme();
+  const state = useEngineState(engine)!;
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
+  // Work in the background only while the app is open.
+  useEffect(() => {
+    let stop: (() => void) | null = null;
+    const update = (status: string) => {
+      if (status === "active") stop ??= engine.start();
+      else if (status === "background") {
+        stop?.();
+        stop = null;
+      }
+    };
+    update(AppState.currentState === "background" ? "background" : "active");
+    const sub = AppState.addEventListener("change", update);
+    return () => {
+      sub.remove();
+      stop?.();
+    };
+  }, [engine]);
+
+  useFocusEffect(useCallback(() => void engine.refresh(), [engine]));
+
+  useEffect(
+    () =>
+      engine.onEvent((e) => {
+        if (e.type === "sent") {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+          Toast.show({
+            type: "success",
+            text1: e.count === 1 ? "Queued message sent" : `${e.count} queued messages sent`,
+          });
+        } else {
+          Toast.show({
+            type: "error",
+            text1: e.count === 1 ? "A message couldn’t be sent" : "Some messages couldn’t be sent",
+            text2: "Tap to review it in the outbox.",
+            onPress: () => {
+              Toast.hide();
+              router.push({ pathname: "/outbox", params: { id: server.id } });
+            },
+          });
+        }
+      }),
+    [engine, server.id]
+  );
+
+  const retry = useCallback(() => {
+    setLoadFailed(false);
+    setAttempt((n) => n + 1);
+  }, []);
+  const onLoadFailed = useCallback(() => {
+    setLoadFailed(true);
+    void engine.checkConnection();
+  }, [engine]);
+
+  // Come back by ourselves, but only on a change to online: a page that keeps failing on a
+  // reachable server would otherwise reload forever.
+  const { connection } = state;
+  useEffect(() => {
+    if (connection === "online") {
+      setLoadFailed((failed) => {
+        if (failed) setAttempt((n) => n + 1);
+        return false;
+      });
+    }
+  }, [connection]);
+
+  const queued = state.pending + state.failed;
+  return (
+    <>
       <View
         style={{
-          height: 48,
-          backgroundColor: C.cardBg,
           flexDirection: "row",
           alignItems: "center",
-          justifyContent: "space-between",
-          paddingHorizontal: 12,
+          paddingHorizontal: 4,
           borderBottomWidth: 1,
           borderBottomColor: C.separator,
         }}
       >
-        <TouchableOpacity onPress={() => router.replace("/servers")}>
-          <Text style={{ color: C.primary, fontWeight: "700" }}>Servers</Text>
-        </TouchableOpacity>
-        <Text style={{ color: C.textStrong, fontWeight: "700" }}>{label || url}</Text>
-        <View style={{ flexDirection: "row", alignItems: "center" }}>
-          {syncStatus === "syncing" && (
-            <View style={{ flexDirection: "row", alignItems: "center", marginRight: 10 }}>
-              <ActivityIndicator size="small" color={C.primary} style={{ marginRight: 4 }} />
-              <Text style={{ color: C.primary, fontWeight: "600", fontSize: 12 }}>Syncing...</Text>
-            </View>
-          )}
-          {queuedCount > 0 && (
-            <View
-              style={{
-                backgroundColor: C.primary,
-                paddingHorizontal: 8,
-                paddingVertical: 3,
-                borderRadius: 12,
-                marginRight: 10,
-              }}
-            >
-              <Text style={{ color: C.textOnPrimary, fontWeight: "700", fontSize: 12 }}>
-                Queued: {queuedCount}
-              </Text>
-            </View>
-          )}
-          <TouchableOpacity onPress={() => router.push("/offline")}>
-            <Text style={{ color: C.primary, fontWeight: "700" }}>Offline</Text>
-          </TouchableOpacity>
+        <LinkButton label="Servers" onPress={() => router.replace("/servers")} />
+        <View style={{ flex: 1, alignItems: "center" }}>
+          <Text style={{ color: C.text, fontWeight: "700" }} numberOfLines={1}>
+            {server.label || engine.host}
+          </Text>
+          <StatusLine state={state} />
         </View>
+        {queued > 0 && (
+          <LinkButton
+            label={`Outbox (${queued})`}
+            danger={state.failed > 0}
+            accessibilityLabel={`Outbox, ${state.pending} waiting, ${state.failed} failed`}
+            onPress={() => router.push({ pathname: "/outbox", params: { id: server.id } })}
+          />
+        )}
+        <LinkButton
+          label="Saved"
+          accessibilityLabel="Saved chats"
+          onPress={() => router.push("/offline")}
+        />
       </View>
-      <OpenWebUIView baseUrl={url} online={isOnline} onQueueCountChange={setQueuedCount} />
-    </SafeAreaView>
+      {loadFailed ? (
+        <View style={{ flex: 1 }}>
+          <View style={{ padding: 16, gap: 12, backgroundColor: C.card }}>
+            <Text style={{ color: C.text, fontWeight: "700" }}>Can’t reach {engine.host}</Text>
+            <Text style={{ color: C.muted }}>
+              You can read your saved chats. The server will open again when it’s back.
+            </Text>
+            <PrimaryButton label="Try again" onPress={retry} />
+          </View>
+          <ChatList host={engine.host} emptyText="No chats from this server are saved yet." />
+        </View>
+      ) : (
+        <OpenWebUIView
+          key={attempt}
+          engine={engine}
+          online={connection !== "offline"}
+          onLoadFailed={onLoadFailed}
+        />
+      )}
+    </>
+  );
+}
+
+function StatusLine({ state }: { state: EngineState }) {
+  const C = useTheme();
+  const { sync } = state;
+  let text: string | null = null;
+  if (state.connection === "offline") text = "Offline";
+  else if (sync.status === "syncing") {
+    text = sync.progress?.total
+      ? `Saving chats ${sync.progress.done + 1} of ${sync.progress.total}`
+      : null; // Nothing to download: not worth a flicker every few minutes.
+  } else if (state.needsSignIn) text = "Sign in to sync";
+  else if (sync.status === "partial") text = `${sync.failed} chats not saved, retrying`;
+  else if (sync.status === "error") text = "Sync failed, retrying";
+  if (!text) return null;
+  return (
+    <Text accessibilityLiveRegion="polite" style={{ color: C.muted, fontSize: 11 }}>
+      {text}
+    </Text>
   );
 }

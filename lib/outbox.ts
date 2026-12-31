@@ -1,323 +1,183 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
-import { debug as logDebug, info as logInfo, warn as logWarn } from "./log";
 import {
-  OUTBOX_LOCK_TIMEOUT,
   MAX_OUTBOX_ITEMS,
-  OUTBOX_ITEM_TTL,
   OUTBOX_MAX_RETRIES,
-  DEFAULT_LIMIT_CONVERSATIONS,
-  DEFAULT_RPS,
+  OUTBOX_RETRY_BASE_MS,
+  OUTBOX_RETRY_MAX_MS,
 } from "./constants";
-import { safeGetHost } from "./url-utils";
-import { STORAGE_KEYS } from "./storage-keys";
-import { ChatCompletionBody, ServerSettings } from "./types";
-import { withLock } from "./mutex";
-import { getStorageJSON, setStorageJSON } from "./storage-utils";
+import { getDb, writeTx } from "./db";
+import { uuid } from "./ids";
+import { info as logInfo } from "./log";
+import { sendQueued, type SendOutcome } from "./send";
+import type { Transport } from "./transport";
+import { contentText } from "./chat-content";
+import { OutboxBody } from "./types";
 
 export type OutboxItem = {
-  id: string; // local UUID
+  id: string;
+  host: string;
   chatId: string;
-  body: ChatCompletionBody; // JSON payload for /api/chat/completions (or simplified fallback)
-  createdAt: number;
+  body: OutboxBody;
+  /** "failed" items stay until the user retries, edits or deletes them. */
+  status: "pending" | "failed";
   tries: number;
-  lastError?: string;
-  // Note: Items have a TTL (7 days) and max retry limit (10 attempts)
+  lastError: string | null;
+  createdAt: number;
+  nextAttemptAt: number;
+  userMessageId: string;
+  responseMessageId: string;
 };
 
-/**
- * Retrieves the server settings for a specific host.
- * @param host - The host to get settings for
- * @returns ServerSettings object (with defaults if none stored)
- */
-export async function getSettings(host: string): Promise<ServerSettings> {
-  const defaults: ServerSettings = {
-    limitConversations: DEFAULT_LIMIT_CONVERSATIONS,
-    rps: DEFAULT_RPS,
-    fullSyncOnLoad: true,
-  };
-  const parsed = await getStorageJSON<Partial<ServerSettings> | null>(
-    STORAGE_KEYS.serverSettings(host),
-    null
+type Row = Omit<OutboxItem, "body"> & { body: string };
+
+const SELECT = `SELECT id, host, chat_id AS chatId, body, status, tries, last_error AS lastError,
+  created_at AS createdAt, next_attempt_at AS nextAttemptAt,
+  user_message_id AS userMessageId, response_message_id AS responseMessageId FROM outbox`;
+
+export function outboxText(body: OutboxBody): string {
+  if ("uiText" in body) return String(body.uiText);
+  const own = (body.user_message as { content?: unknown } | undefined)?.content;
+  return contentText(own ?? body.messages?.filter((m) => m.role === "user").at(-1)?.content);
+}
+
+export async function listOutbox(host?: string): Promise<OutboxItem[]> {
+  const db = await getDb();
+  const rows = host
+    ? await db.getAllAsync<Row>(`${SELECT} WHERE host = ? ORDER BY created_at, rowid`, [host])
+    : await db.getAllAsync<Row>(`${SELECT} ORDER BY created_at, rowid`);
+  return rows.map((r) => ({ ...r, body: JSON.parse(r.body) as OutboxBody }));
+}
+
+export async function countOutbox(host: string): Promise<{ pending: number; failed: number }> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{ status: string; n: number }>(
+    "SELECT status, COUNT(*) AS n FROM outbox WHERE host = ? GROUP BY status",
+    [host]
   );
-  if (parsed) {
-    // Merge with defaults to remain compatible with older stored values
-    return { ...defaults, ...parsed } as ServerSettings;
-  }
-  return defaults;
+  const of = (s: string) => rows.find((r) => r.status === s)?.n ?? 0;
+  return { pending: of("pending"), failed: of("failed") };
 }
 
-/**
- * Updates the server settings for a specific host.
- * @param host - The host to update settings for
- * @param settings - Partial settings object to merge
- */
-export async function setSettings(host: string, settings: Partial<ServerSettings>) {
-  const current = await getSettings(host);
-  const next = { ...current, ...settings };
-  await setStorageJSON(STORAGE_KEYS.serverSettings(host), next);
-}
-
-/**
- * Stores the authentication token for a host.
- * @param host - The host the token belongs to
- * @param token - The Bearer token
- */
-export async function setToken(host: string, token: string) {
-  await AsyncStorage.setItem(STORAGE_KEYS.authToken(host), token);
-}
-
-/**
- * Retrieves the stored authentication token for a host.
- * @param host - The host to get the token for
- * @returns The token or null if not found
- */
-export async function getToken(host: string): Promise<string | null> {
-  return AsyncStorage.getItem(STORAGE_KEYS.authToken(host));
-}
-
-async function getOutbox(host: string): Promise<OutboxItem[]> {
-  return getStorageJSON<OutboxItem[]>(STORAGE_KEYS.outbox(host), []);
-}
-
-async function setOutbox(host: string, items: OutboxItem[]) {
-  await setStorageJSON(STORAGE_KEYS.outbox(host), items);
-}
-
-/**
- * Cleans up the outbox by removing expired items and items with too many retries.
- * Also enforces maximum item limit by removing oldest items if necessary.
- *
- * NOTE: This helper is lock-free by design. It performs a read-modify-write on
- * the outbox and MUST only be called from within an already-held host lock
- * (the mutex is not re-entrant — see lib/mutex.ts). Current callers are
- * enqueue() and drain(), both of which hold the lock.
- *
- * @param host - The host to clean up the outbox for
- * @returns Promise that resolves to the count of items removed
- */
-async function cleanupOutbox(host: string): Promise<number> {
-  const list = await getOutbox(host);
-  const now = Date.now();
-
-  // Filter out items that are too old or have too many retries
-  let filtered = list.filter((item) => {
-    const isExpired = now - item.createdAt > OUTBOX_ITEM_TTL;
-    const hasTooManyRetries = item.tries >= OUTBOX_MAX_RETRIES;
-
-    if (isExpired || hasTooManyRetries) {
-      if (isExpired) {
-        logDebug("outbox", "removing expired item", {
-          id: item.id,
-          chatId: item.chatId,
-          ageMs: now - item.createdAt,
-          maxAgeMs: OUTBOX_ITEM_TTL,
-        });
-      }
-      if (hasTooManyRetries) {
-        logDebug("outbox", "removing item with too many retries", {
-          id: item.id,
-          chatId: item.chatId,
-          retries: item.tries,
-          maxRetries: OUTBOX_MAX_RETRIES,
-        });
-      }
-      return false;
-    }
-    return true;
-  });
-
-  // If we still have too many items, remove the oldest ones
-  let removedCount = list.length - filtered.length;
-  if (filtered.length > MAX_OUTBOX_ITEMS) {
-    const itemsToRemove = filtered.length - MAX_OUTBOX_ITEMS;
-    // Sort by creation time (oldest first) and remove excess items
-    const sortedByAge = [...filtered].sort((a, b) => a.createdAt - b.createdAt);
-    const oldestItem = sortedByAge[0];
-    const oldestIds = new Set(sortedByAge.slice(0, itemsToRemove).map((item) => item.id));
-
-    filtered = filtered.filter((item) => !oldestIds.has(item.id));
-    removedCount += itemsToRemove;
-
-    logInfo("outbox", "removing oldest items due to size limit", {
-      host,
-      itemsRemoved: itemsToRemove,
-      totalItems: MAX_OUTBOX_ITEMS,
-      oldestItemAge: oldestItem ? now - oldestItem.createdAt : 0,
-    });
-  }
-
-  // Write back the cleaned outbox if anything was removed
-  if (removedCount > 0) {
-    await setOutbox(host, filtered);
-    logInfo("outbox", "cleanup completed", {
-      host,
-      itemsRemoved: removedCount,
-      originalCount: list.length,
-      finalCount: filtered.length,
-    });
-  }
-
-  return removedCount;
-}
-
-/**
- * Returns a snapshot of the current outbox for a host.
- * @param host - The host to list items for
- * @returns Array of outbox items
- */
-export async function listOutbox(host: string): Promise<OutboxItem[]> {
-  return getOutbox(host);
-}
-
-/**
- * Removes specific items from the outbox.
- * @param host - The host to remove items from
- * @param ids - Array of item IDs to remove
- */
-export async function removeOutboxItems(host: string, ids: string[]) {
-  return withLock(host, OUTBOX_LOCK_TIMEOUT, async () => {
-    const list = await getOutbox(host);
-    const next = list.filter((it) => !ids.includes(it.id));
-    await setOutbox(host, next);
-  });
-}
-
-/**
- * Adds a new item to the outbox for background sending.
- * @param host - The host to send the item to
- * @param item - The item details (without tries/createdAt)
- */
-export async function enqueue(host: string, item: Omit<OutboxItem, "tries" | "createdAt">) {
-  return withLock(host, OUTBOX_LOCK_TIMEOUT, async () => {
-    const list = await getOutbox(host);
-    const next: OutboxItem = { ...item, tries: 0, createdAt: Date.now() };
-    list.push(next);
-    await setOutbox(host, list);
-
-    // Clean up old/failed items after adding the new one
-    const removedCount = await cleanupOutbox(host);
-    if (removedCount > 0) {
-      logDebug("outbox", "cleanup after enqueue", {
+export async function enqueue(
+  host: string,
+  item: { chatId: string; body: OutboxBody; id?: string; createdAt?: number }
+): Promise<void> {
+  await writeTx(async (db) => {
+    const total = await db.getFirstAsync<{ n: number }>("SELECT COUNT(*) AS n FROM outbox");
+    // Refuse rather than silently dropping something the user already queued.
+    if ((total?.n ?? 0) >= MAX_OUTBOX_ITEMS) throw new Error("The outbox is full");
+    await db.runAsync(
+      `INSERT OR IGNORE INTO outbox (id, host, chat_id, body, status, tries, last_error, created_at,
+        next_attempt_at, user_message_id, response_message_id)
+       VALUES (?, ?, ?, ?, 'pending', 0, NULL, ?, 0, ?, ?)`,
+      [
+        item.id ?? uuid(),
         host,
-        itemsRemoved: removedCount,
-        newId: next.id,
-      });
+        item.chatId,
+        JSON.stringify(item.body),
+        item.createdAt ?? Date.now(),
+        uuid(),
+        uuid(),
+      ]
+    );
+  });
+}
+
+export async function removeOutboxItem(id: string): Promise<void> {
+  await writeTx((db) => db.runAsync("DELETE FROM outbox WHERE id = ?", [id]));
+}
+
+export async function clearHostOutbox(host: string): Promise<void> {
+  await writeTx((db) => db.runAsync("DELETE FROM outbox WHERE host = ?", [host]));
+}
+
+export async function retryOutboxItem(id: string): Promise<void> {
+  await writeTx((db) =>
+    db.runAsync(
+      "UPDATE outbox SET status = 'pending', tries = 0, last_error = NULL, next_attempt_at = 0 WHERE id = ?",
+      [id]
+    )
+  );
+}
+
+/** Replaces the text. New message ids, because this is now a different message. */
+export async function editOutboxItem(id: string, text: string): Promise<void> {
+  await writeTx((db) =>
+    db.runAsync(
+      `UPDATE outbox SET body = ?, status = 'pending', tries = 0, last_error = NULL,
+        next_attempt_at = 0, user_message_id = ?, response_message_id = ? WHERE id = ?`,
+      [JSON.stringify({ uiText: text }), uuid(), uuid(), id]
+    )
+  );
+}
+
+async function recordFailure(item: OutboxItem, error: string, permanent: boolean) {
+  const tries = item.tries + 1;
+  const failed = permanent || tries >= OUTBOX_MAX_RETRIES;
+  const delay = Math.min(OUTBOX_RETRY_BASE_MS * 2 ** item.tries, OUTBOX_RETRY_MAX_MS);
+  await writeTx((db) =>
+    db.runAsync(
+      "UPDATE outbox SET status = ?, tries = ?, last_error = ?, next_attempt_at = ? WHERE id = ?",
+      [failed ? "failed" : "pending", tries, error, Date.now() + delay, item.id]
+    )
+  );
+}
+
+export type DrainResult = {
+  sent: number;
+  failed: number;
+  /** Set when the whole drain had to stop, not just one message. */
+  stopped?: "auth" | "offline";
+};
+
+const draining = new Map<string, Promise<DrainResult>>();
+const sending = new Set<string>();
+
+/** True while this message is on the wire, when it must not be edited or deleted. */
+export function isSending(id: string): boolean {
+  return sending.has(id);
+}
+
+/** Sends everything that is due for a host. Concurrent calls share one run. */
+export function drain(host: string, api: Transport): Promise<DrainResult> {
+  const running = draining.get(host);
+  if (running) return running;
+  const run = drainOnce(host, api).finally(() => draining.delete(host));
+  draining.set(host, run);
+  return run;
+}
+
+async function drainOnce(host: string, api: Transport): Promise<DrainResult> {
+  const result: DrainResult = { sent: 0, failed: 0 };
+  // Messages in one chat go in order, each after the reply to the one before it.
+  const blockedChats = new Set<string>();
+
+  for (const { id } of (await listOutbox(host)).filter((i) => i.status === "pending")) {
+    // Re-read: the user may have edited or deleted it while earlier ones were sending.
+    const item = (await listOutbox(host)).find((i) => i.id === id);
+    if (!item || item.status !== "pending" || blockedChats.has(item.chatId)) continue;
+    blockedChats.add(item.chatId);
+    if (item.nextAttemptAt > Date.now()) continue;
+
+    let outcome: SendOutcome;
+    sending.add(id);
+    try {
+      outcome = await sendQueued(api, item);
+      if (outcome.kind === "sent") await removeOutboxItem(id);
+    } finally {
+      sending.delete(id);
     }
-  });
-}
+    logInfo("outbox", "send", { outcome: outcome.kind });
 
-/**
- * Returns the number of items currently in the outbox for a host.
- * @param host - The host to count items for
- * @returns The count of items
- */
-export async function count(host: string) {
-  return withLock(host, OUTBOX_LOCK_TIMEOUT, async () => {
-    const list = await getOutbox(host);
-    return list.length;
-  });
-}
-
-function sleep(ms: number) {
-  return new Promise((r) => setTimeout(r, ms));
-}
-
-/**
- * Attempts to send all queued items in the outbox to the server.
- * Respects rate limits and stops on authentication errors.
- * @param baseUrl - The base URL of the server
- * @returns Object with counts of sent and remaining items
- */
-export async function drain(baseUrl: string): Promise<{ sent: number; remaining: number }> {
-  const host = safeGetHost(baseUrl);
-  if (!host) {
-    logInfo("outbox", "drain invalid url", { baseUrl });
-    return { sent: 0, remaining: 0 };
+    if (outcome.kind === "sent") {
+      result.sent++;
+    } else if (outcome.kind === "auth" || outcome.kind === "offline") {
+      // Not this message's fault: leave its retry budget alone.
+      return { ...result, stopped: outcome.kind };
+    } else if (outcome.kind === "retry" || outcome.kind === "failed") {
+      const permanent = outcome.kind === "failed";
+      await recordFailure(item, outcome.error, permanent);
+      if (permanent || item.tries + 1 >= OUTBOX_MAX_RETRIES) result.failed++;
+    }
   }
-
-  return withLock(host, OUTBOX_LOCK_TIMEOUT, async () => {
-    // Clean up old/failed items before processing
-    const removedCount = await cleanupOutbox(host);
-    if (removedCount > 0) {
-      logInfo("outbox", "cleanup before drain", {
-        host,
-        itemsRemoved: removedCount,
-      });
-    }
-
-    const token = await getToken(host);
-    if (!token) {
-      logInfo("outbox", "drain no token, abort", { host });
-      return { sent: 0, remaining: (await getOutbox(host)).length };
-    }
-
-    let list = await getOutbox(host);
-    if (!list.length) return { sent: 0, remaining: 0 };
-
-    const { rps } = await getSettings(host);
-    const minInterval = Math.max(0, Math.floor(1000 / Math.max(1, rps)));
-
-    let sent = 0;
-    const serviceUrl = `${baseUrl.replace(/\/$/, "")}/api/chat/completions`;
-    logInfo("outbox", "drain start", {
-      host,
-      serviceUrl,
-      tokenPresent: !!token,
-      initial: list.length,
-      rps,
-    });
-
-    for (let i = 0; i < list.length; i++) {
-      const it = list[i];
-      if (!it) continue;
-      try {
-        const res = await fetch(serviceUrl, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            // Use Bearer token authentication only - this is the secure method
-            // Bearer tokens are sent in the Authorization header, not exposed in cookies
-            authorization: `Bearer ${token}`,
-            referer: `${baseUrl.replace(/\/$/, "")}/c/${it.chatId}`,
-          },
-          body: JSON.stringify(it.body),
-        });
-
-        if (res.ok) {
-          sent++;
-          // remove from list
-          list.splice(i, 1);
-          i--;
-          await setOutbox(host, list);
-          logDebug("outbox", "sent", { id: it.id, chatId: it.chatId, status: res.status });
-        } else if (res.status === 401) {
-          // auth invalid; stop draining
-          logWarn("outbox", "unauthorized (401), stopping");
-          throw new Error(`Unauthorized (401)`);
-        } else {
-          // keep for retry
-          it.tries += 1;
-          it.lastError = `HTTP ${res.status}`;
-          await setOutbox(host, list);
-          logDebug("outbox", "keep for retry", {
-            id: it.id,
-            chatId: it.chatId,
-            status: res.status,
-          });
-        }
-      } catch (error: unknown) {
-        // network or auth error; keep and stop early
-        it.tries += 1;
-        it.lastError = error instanceof Error ? error.message : String(error);
-        await setOutbox(host, list);
-        logWarn("outbox", "error", { id: it.id, chatId: it.chatId, error: it.lastError });
-        break;
-      }
-      if (minInterval) await sleep(minInterval);
-    }
-
-    const remaining = (await getOutbox(host)).length;
-    logInfo("outbox", "drain done", { sent, remaining });
-    return { sent, remaining };
-  });
+  return result;
 }

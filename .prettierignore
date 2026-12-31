@@ -4,3 +4,7 @@ dist/
 .expo/
 *.md
 package-lock.json
+lib/generated/
+app-example/
+expo-env.d.ts
+contract/.build/

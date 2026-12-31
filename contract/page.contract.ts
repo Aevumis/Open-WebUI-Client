@@ -1,0 +1,140 @@
+/**
+ * Drives the real Open WebUI pages in Chrome with our injected script, to catch upstream changes to
+ * the markup and URLs it depends on.
+ */
+import assert from "node:assert/strict";
+import { after, before, beforeEach, test } from "node:test";
+import { launch, type Browser, type Page } from "puppeteer-core";
+import { pageScript, parsePageMessage, requestScript, setOnlineScript } from "../lib/bridge";
+
+const BASE = process.env.OWUI_URL!;
+const HOST = new URL(BASE).host;
+const CHROME =
+  process.env.CHROME_PATH ??
+  (process.platform === "darwin"
+    ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    : "/usr/bin/google-chrome");
+
+let browser: Browser;
+let page: Page;
+let messages: any[] = [];
+
+async function until<T>(what: string, fn: () => T | Promise<T>): Promise<NonNullable<T>> {
+  for (let i = 0; i < 100; i++) {
+    const v = await fn();
+    if (v) return v as NonNullable<T>;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error(`Timed out waiting for ${what}. Got: ${JSON.stringify(messages).slice(0, 800)}`);
+}
+const message = (type: string) => until(type, () => messages.find((m) => m.type === type));
+
+let nextId = 0;
+async function request(method: string, path: string, body?: unknown) {
+  const id = String(nextId++);
+  await page.evaluate(requestScript(id, path, method, body, 10000));
+  const r = await until(path, () => messages.find((m) => m.type === "apiResponse" && m.id === id));
+  return { status: r.status, json: JSON.parse(r.body) };
+}
+
+const composerText = () =>
+  page.$eval("#chat-input", (el: any) => (el.value ?? el.innerText).trim() as string);
+async function compose(text: string) {
+  await page.waitForSelector("#chat-input", { visible: true });
+  await page.click("#chat-input");
+  await page.keyboard.type(text);
+  await until("typed text", async () => (await composerText()) === text);
+}
+const clickSend = async () => {
+  await page.waitForSelector("#send-message-button:not([disabled])");
+  await page.click("#send-message-button");
+};
+
+before(async () => {
+  browser = await launch({ executablePath: CHROME, args: ["--no-sandbox"] });
+  page = await browser.newPage();
+  await page.exposeFunction("__toApp", (raw: string) => {
+    const m = parsePageMessage(raw, "n");
+    if (m) messages.push(m);
+  });
+  await page.evaluateOnNewDocument(
+    `window.ReactNativeWebView={postMessage:(m)=>window.__toApp(m)};` +
+      pageScript({ host: HOST, nonce: "n", online: true, dark: true })
+  );
+  await page.goto(BASE);
+  await message("signedOut");
+  await page.evaluate(async () => {
+    // The account made by open-webui.contract.ts, or a new one when run on its own.
+    const body = { name: "Test", email: "test@example.com", password: "Contract-test-1" };
+    const post = (path: string) =>
+      fetch(`/api/v1/auths/${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    let res = await post("signin");
+    if (!res.ok) res = await post("signup");
+    if (!res.ok) throw new Error(`Sign-in: ${res.status} ${await res.text()}`);
+    // Before 0.14 the site keeps its own token.
+    const { token } = await res.json();
+    if (token) localStorage.setItem("token", token);
+  });
+  messages = [];
+  await page.goto(BASE);
+  await message("ready");
+  // New accounts get the release notes, which cover the composer. Closing them is remembered.
+  await page.waitForFunction(() => document.body.innerText.includes("What's New in"));
+  await page.evaluate(() => {
+    const buttons = [...document.querySelectorAll("button")];
+    buttons.find((b) => b.innerText.includes("Okay, Let's Go!"))!.click();
+  });
+  await page.waitForFunction(() => !document.body.innerText.includes("What's New in"));
+  await new Promise((r) => setTimeout(r, 1000)); // for the site to save that
+});
+after(() => browser?.close());
+beforeEach(() => {
+  messages = [];
+});
+
+test("reports no errors while installing", async () => {
+  await page.reload();
+  await message("installed");
+  assert.deepEqual(
+    messages.filter((m) => m.type === "log"),
+    []
+  );
+  await message("ready");
+});
+
+test("makes signed-in API requests through the page", async () => {
+  assert.equal((await request("GET", "/api/v1/chats/?page=1")).status, 200);
+});
+
+test("keeps the text of a new chat when offline", async () => {
+  await page.goto(BASE);
+  await message("ready");
+  await page.evaluate(setOnlineScript(false));
+  await compose("brand new");
+  await clickSend();
+  await message("cannotQueue");
+  assert.equal(await composerText(), "brand new");
+});
+
+test("queues a message in an existing chat and clears the composer when offline", async () => {
+  const chat = { models: ["stub-model"], history: { messages: {}, currentId: null }, messages: [] };
+  const { json } = await request("POST", "/api/v1/chats/new", { chat: { title: "P", ...chat } });
+  messages = [];
+  await page.goto(`${BASE}/c/${json.id}`);
+  await message("ready");
+  // The site also requests the chat itself, which we save for offline reading.
+  assert.equal((await message("cacheResponse")).data.id, json.id);
+
+  await page.evaluate(setOnlineScript(false));
+  await compose("queue me");
+  await clickSend();
+  const { chatId, body } = await message("queueMessage");
+  assert.deepEqual({ chatId, body }, { chatId: json.id, body: { uiText: "queue me" } });
+  await until("an empty composer", async () => (await composerText()) === "");
+  // The site must not have shown it as sent.
+  assert.equal(await page.evaluate(() => document.body.innerText.includes("queue me")), false);
+});

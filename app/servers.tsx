@@ -1,262 +1,151 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
-import { Link, router } from "expo-router";
+import { router } from "expo-router";
 import React, { useEffect, useState } from "react";
 import {
   Alert,
   FlatList,
   KeyboardAvoidingView,
   Platform,
+  Switch,
   Text,
   TextInput,
   TouchableOpacity,
   View,
-  useColorScheme,
+  type TextInputProps,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { getSettings, setSettings } from "../lib/outbox";
-import { STORAGE_KEYS } from "../lib/storage-keys";
-import { getStorageJSON, setStorageJSON } from "../lib/storage-utils";
-import { ServerItem, ServerSettings } from "../lib/types";
-import { safeGetHost, safeParseUrl } from "../lib/url-utils";
+import { LinkButton, PrimaryButton } from "../components/ui";
+import { countOutbox } from "../lib/outbox";
+import { probeServer } from "../lib/reachability";
+import {
+  getServers,
+  parseAddress,
+  removeServer,
+  saveServers,
+  setActiveServer,
+} from "../lib/servers";
+import { getSettings, setSettings } from "../lib/settings";
+import { useTheme } from "../lib/theme";
+import { ServerItem } from "../lib/types";
+import { safeGetHost } from "../lib/url-utils";
 
-async function getServers(): Promise<ServerItem[]> {
-  return getStorageJSON<ServerItem[]>(STORAGE_KEYS.SERVERS_LIST, []);
+function confirm(title: string, message: string, action: string, destructive = false) {
+  return new Promise<boolean>((resolve) =>
+    Alert.alert(
+      title,
+      message,
+      [
+        { text: "Cancel", style: "cancel", onPress: () => resolve(false) },
+        {
+          text: action,
+          style: destructive ? "destructive" : "default",
+          onPress: () => resolve(true),
+        },
+      ],
+      { cancelable: true, onDismiss: () => resolve(false) }
+    )
+  );
 }
 
-async function setServers(list: ServerItem[]) {
-  await setStorageJSON(STORAGE_KEYS.SERVERS_LIST, list);
-}
-
-async function getActive(): Promise<string | null> {
-  return AsyncStorage.getItem(STORAGE_KEYS.SERVERS_ACTIVE);
-}
-
-async function setActive(id: string) {
-  await AsyncStorage.setItem(STORAGE_KEYS.SERVERS_ACTIVE, id);
-}
-
-function isPrivateIP(hostname: string): boolean {
-  // Check for localhost variations
-  if (
-    hostname === "localhost" ||
-    hostname === "localhost.localdomain" ||
-    hostname.endsWith(".localhost") ||
-    hostname === "0.0.0.0" ||
-    hostname.startsWith("127.")
-  ) {
-    return true;
-  }
-
-  // IPv4 pattern matching for private ranges
-  const ipv4Pattern = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/;
-  const match = hostname.match(ipv4Pattern);
-  if (match && match[1] && match[2]) {
-    const [, octet1, octet2] = match;
-    const first = parseInt(octet1, 10);
-    const second = parseInt(octet2, 10);
-
-    // 10.0.0.0 - 10.255.255.255 (10/8 prefix)
-    if (first === 10) return true;
-
-    // 172.16.0.0 - 172.31.255.255 (172.16/12 prefix)
-    if (first === 172 && second >= 16 && second <= 31) return true;
-
-    // 192.168.0.0 - 192.168.255.255 (192.168/16 prefix)
-    if (first === 192 && second === 168) return true;
-
-    // 169.254.0.0 - 169.254.255.255 (Link-local)
-    if (first === 169 && second === 254) return true;
-  }
-
-  // Check for private/internal TLDs
-  const privateTlds = [".internal", ".corp", ".home", ".lan"];
-  if (privateTlds.some((tld) => hostname.endsWith(tld))) {
-    return true;
-  }
-
-  return false;
-}
-
-function normalizeUrl(
-  input: string
-): { url: string; warning?: string; blockedReason?: string } | null {
-  const u = safeParseUrl(input.trim());
-  if (!u) return null;
-  if (!/^https?:$/.test(u.protocol)) return null;
-
-  // Check if hostname is a private/internal address
-  const isPrivate = isPrivateIP(u.hostname);
-  let warning: string | undefined;
-
-  if (u.protocol === "http:" && !isPrivate) {
-    return {
-      url: u.toString(),
-      blockedReason:
-        "This server uses http:// over the public internet, which is insecure. Please use https:// instead. If this is a LAN server, use its local IP/hostname (e.g., 192.168.x.x) while on the same network.",
-    };
-  }
-
-  if (isPrivate) {
-    warning =
-      u.protocol === "http:"
-        ? "You're connecting to an internal/local address over http:// (insecure). Only continue if you trust this network."
-        : "You're connecting to an internal/local address. Please ensure this is intentional.";
-  }
-
-  // Ensure no trailing slash for base
-  u.pathname = u.pathname.replace(/\/$/, "");
-  return { url: u.toString(), warning };
+function Field({ label, ...props }: TextInputProps & { label: string }) {
+  const C = useTheme();
+  return (
+    <View style={{ gap: 4 }}>
+      <Text style={{ color: C.muted, fontSize: 13 }}>{label}</Text>
+      <TextInput
+        accessibilityLabel={label}
+        placeholderTextColor={C.muted}
+        style={{
+          minHeight: 44,
+          paddingHorizontal: 12,
+          borderWidth: 1,
+          borderRadius: 10,
+          borderColor: C.border,
+          color: C.text,
+        }}
+        {...props}
+      />
+    </View>
+  );
 }
 
 export default function ServersScreen() {
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme === "dark";
-  const C = isDark
-    ? {
-        bg: "#0d0f12",
-        text: "#e6e6e6",
-        muted: "#9aa4b2",
-        border: "#2a2f36",
-        separator: "#1b1f24",
-        cardBg: "#14181d",
-        inputBg: "#0f1318",
-        primary: "#0a7ea4",
-        danger: "#ef4444",
-        pillBg: "#1f2937",
-        pillActiveBg: "#0a7ea4",
-        pillText: "#e6e6e6",
-        pillActiveText: "#ffffff",
+  const C = useTheme();
+  const [servers, setServers] = useState<ServerItem[]>([]);
+  const [address, setAddress] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
+
+  const reload = () => getServers().then(setServers);
+  useEffect(() => void reload(), []);
+
+  const open = async (id: string) => {
+    await setActiveServer(id);
+    router.replace({ pathname: "/client", params: { id } });
+  };
+
+  const add = async (url: string) => {
+    const list = await getServers();
+    const existing = list.find((s) => s.url === url);
+    const id = existing?.id ?? String(Date.now());
+    if (!existing) await saveServers([...list, { id, url }]);
+    await open(id);
+  };
+
+  const connect = async () => {
+    const parsed = parseAddress(address);
+    if (!parsed.ok) return setError(parsed.error);
+    setError(null);
+    setConnecting(true);
+    try {
+      for (const url of parsed.candidates) {
+        const { reachable, version } = await probeServer(url);
+        if (!reachable) continue;
+        if (!version) {
+          const ok = await confirm(
+            "Is this the right address?",
+            `${url} answered, but not like Open WebUI. That's normal if you sign in to a proxy first.`,
+            "Open anyway"
+          );
+          if (!ok) return;
+        }
+        if (url.startsWith("http:")) {
+          const ok = await confirm(
+            "Connection isn’t encrypted",
+            `Others on this network could read what you send to ${safeGetHost(url)}. Only continue on a network you trust.`,
+            "Continue"
+          );
+          if (!ok) return;
+        }
+        return await add(url);
       }
-    : {
-        bg: "#ffffff",
-        text: "#111111",
-        muted: "#666666",
-        border: "#dddddd",
-        separator: "#eeeeee",
-        cardBg: "#ffffff",
-        inputBg: "#ffffff",
-        primary: "#0a7ea4",
-        danger: "#cc0000",
-        pillBg: "#f2f2f2",
-        pillActiveBg: "#0a7ea4",
-        pillText: "#333333",
-        pillActiveText: "#ffffff",
-      };
-  const [servers, setLocalServers] = useState<ServerItem[]>([]);
-  const [active, setLocalActive] = useState<string | null>(null);
-  const [url, setUrl] = useState("");
-  const [label, setLabel] = useState("");
-  const [openSettingsFor, setOpenSettingsFor] = useState<string | null>(null);
-  const [formLimit, setFormLimit] = useState<string>("30");
-  const [formRps, setFormRps] = useState<string>("5");
-  const [formFullSync, setFormFullSync] = useState<boolean>(true);
-
-  useEffect(() => {
-    (async () => {
-      const [s, a] = await Promise.all([getServers(), getActive()]);
-      setLocalServers(s);
-      setLocalActive(a);
-    })();
-  }, []);
-
-  const add = async () => {
-    const result = normalizeUrl(url);
-    if (!result) {
-      Alert.alert("Invalid URL", "Please enter a valid http(s) URL.");
-      return;
-    }
-
-    const { url: normalizedUrl, warning, blockedReason } = result;
-
-    if (blockedReason) {
-      Alert.alert("Insecure URL", blockedReason);
-      return;
-    }
-
-    if (warning) {
-      Alert.alert("Security Warning", `${warning}\n\nDo you want to continue adding this server?`, [
-        {
-          text: "Cancel",
-          style: "cancel",
-        },
-        {
-          text: "Add Anyway",
-          onPress: async () => {
-            const id = `${Date.now()}`;
-            const next = [...servers, { id, url: normalizedUrl, label: label || undefined }];
-            setLocalServers(next);
-            await setServers(next);
-            setUrl("");
-            setLabel("");
-          },
-        },
-      ]);
-    } else {
-      const id = `${Date.now()}`;
-      const next = [...servers, { id, url: normalizedUrl, label: label || undefined }];
-      setLocalServers(next);
-      await setServers(next);
-      setUrl("");
-      setLabel("");
-    }
-  };
-
-  const remove = async (id: string) => {
-    const next = servers.filter((s) => s.id !== id);
-    setLocalServers(next);
-    await setServers(next);
-    if (active === id) {
-      await setActive("");
-      setLocalActive(null);
-    }
-  };
-
-  const activate = async (id: string) => {
-    await setActive(id);
-    setLocalActive(id);
-  };
-
-  const openSettings = async (item: ServerItem) => {
-    try {
-      const host = safeGetHost(item.url);
-      if (!host) throw new Error("Invalid URL");
-      const s: ServerSettings = await getSettings(host);
-      setFormLimit(String(s.limitConversations));
-      setFormRps(String(s.rps));
-      setFormFullSync(!!s.fullSyncOnLoad);
-      setOpenSettingsFor(item.id);
-    } catch {
-      setFormLimit("30");
-      setFormRps("5");
-      setFormFullSync(true);
-      setOpenSettingsFor(item.id);
-    }
-  };
-
-  const saveSettings = async (item: ServerItem) => {
-    try {
-      const host = safeGetHost(item.url);
-      if (!host) throw new Error("Invalid URL");
-      const limit = Math.max(1, Math.min(500, Number.parseInt(formLimit || "30", 10) || 30));
-      const rps = Math.max(1, Math.min(50, Number.parseInt(formRps || "5", 10) || 5));
-      await setSettings(host, { limitConversations: limit, rps, fullSyncOnLoad: formFullSync });
-      Alert.alert("Saved", "Server settings updated.");
-      setOpenSettingsFor(null);
-    } catch (error: unknown) {
-      Alert.alert(
-        "Error",
-        String(error instanceof Error ? error.message : error || "Failed to save settings")
+      const url = parsed.candidates.at(-1)!;
+      const ok = await confirm(
+        "Can’t reach the server",
+        `Nothing answered at ${safeGetHost(url)}. Check the address, and your VPN if you use one.`,
+        "Add anyway"
       );
+      if (ok) await add(url);
+    } finally {
+      setConnecting(false);
     }
   };
 
-  const proceed = () => {
-    const selected = servers.find((s) => s.id === active);
-    if (!selected) {
-      Alert.alert("Select a server", "Please select a server to continue.");
-      return;
-    }
-    router.replace({ pathname: "/client", params: { id: selected.id } });
+  const remove = async (item: ServerItem) => {
+    const host = safeGetHost(item.url) ?? item.url;
+    const { pending, failed } = await countOutbox(host);
+    const unsent = pending + failed;
+    const ok = await confirm(
+      `Remove ${item.label || host}?`,
+      "This deletes its saved chats and sign-in from this device." +
+        (unsent ? ` ${unsent} unsent message${unsent === 1 ? "" : "s"} will be lost.` : "") +
+        " Nothing on the server changes.",
+      "Remove",
+      true
+    );
+    if (!ok) return;
+    await removeServer(item.id);
+    await reload();
   };
 
   return (
@@ -265,232 +154,159 @@ export default function ServersScreen() {
         style={{ flex: 1 }}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
-        <View style={{ padding: 16 }}>
-          <Text style={{ fontSize: 24, fontWeight: "600", marginBottom: 4, color: C.text }}>
-            Open WebUI Client
-          </Text>
-          <Text style={{ color: C.muted, marginBottom: 16 }}>
-            Add one or more server URLs, select one, then Continue.
-          </Text>
-
-          <View style={{ gap: 8, marginBottom: 12 }}>
-            <TextInput
-              placeholder="https://your-openwebui.example.com"
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              value={url}
-              onChangeText={setUrl}
-              placeholderTextColor={C.muted}
-              style={{
-                borderWidth: 1,
-                borderColor: C.border,
-                backgroundColor: C.inputBg,
-                color: C.text,
-                borderRadius: 8,
-                padding: 12,
-              }}
-            />
-            <TextInput
-              placeholder="Optional label (e.g., Production)"
-              value={label}
-              onChangeText={setLabel}
-              placeholderTextColor={C.muted}
-              style={{
-                borderWidth: 1,
-                borderColor: C.border,
-                backgroundColor: C.inputBg,
-                color: C.text,
-                borderRadius: 8,
-                padding: 12,
-              }}
-            />
-            <TouchableOpacity
-              onPress={add}
-              style={{
-                backgroundColor: "#111",
-                padding: 12,
-                borderRadius: 8,
-                alignItems: "center",
-              }}
-            >
-              <Text style={{ color: "#fff", fontWeight: "600" }}>Add URL</Text>
-            </TouchableOpacity>
-          </View>
-
-          <FlatList
-            data={servers}
-            keyExtractor={(item) => item.id}
-            renderItem={({ item }) => (
-              <View style={{ paddingVertical: 10 }}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                  <TouchableOpacity
-                    onPress={() => activate(item.id)}
-                    style={{
-                      width: 24,
-                      height: 24,
-                      borderRadius: 12,
-                      borderWidth: 2,
-                      borderColor: C.text,
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    {active === item.id ? (
-                      <View
-                        style={{ width: 12, height: 12, backgroundColor: C.text, borderRadius: 6 }}
-                      />
-                    ) : null}
-                  </TouchableOpacity>
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ fontWeight: "600", color: C.text }}>
-                      {item.label || item.url}
-                    </Text>
-                    {item.label ? (
-                      <Text style={{ color: C.muted, fontSize: 12 }}>{item.url}</Text>
-                    ) : null}
-                  </View>
-                  <TouchableOpacity onPress={() => openSettings(item)}>
-                    <Text style={{ color: C.primary, fontWeight: "600" }}>Settings</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity onPress={() => remove(item.id)}>
-                    <Text style={{ color: C.danger, fontWeight: "600" }}>Remove</Text>
-                  </TouchableOpacity>
-                </View>
-                {openSettingsFor === item.id ? (
-                  <View
-                    style={{
-                      marginTop: 10,
-                      padding: 12,
-                      borderWidth: 1,
-                      borderColor: C.border,
-                      backgroundColor: C.cardBg,
-                      borderRadius: 8,
-                      gap: 8,
-                    }}
-                  >
-                    <Text style={{ fontWeight: "600", marginBottom: 4, color: C.text }}>
-                      Server Settings
-                    </Text>
-                    <View style={{ gap: 6 }}>
-                      <Text style={{ color: C.muted }}>Conversation limit</Text>
-                      <TextInput
-                        placeholder="30"
-                        keyboardType="number-pad"
-                        value={formLimit}
-                        onChangeText={setFormLimit}
-                        placeholderTextColor={C.muted}
-                        style={{
-                          borderWidth: 1,
-                          borderColor: C.border,
-                          backgroundColor: C.inputBg,
-                          color: C.text,
-                          borderRadius: 8,
-                          padding: 10,
-                        }}
-                      />
-                    </View>
-                    <View style={{ gap: 6 }}>
-                      <Text style={{ color: C.muted }}>Rate limit (requests/second)</Text>
-                      <TextInput
-                        placeholder="5"
-                        keyboardType="number-pad"
-                        value={formRps}
-                        onChangeText={setFormRps}
-                        placeholderTextColor={C.muted}
-                        style={{
-                          borderWidth: 1,
-                          borderColor: C.border,
-                          backgroundColor: C.inputBg,
-                          color: C.text,
-                          borderRadius: 8,
-                          padding: 10,
-                        }}
-                      />
-                    </View>
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        marginTop: 6,
-                      }}
-                    >
-                      <Text style={{ color: C.muted }}>Full sync on app load</Text>
-                      <TouchableOpacity
-                        onPress={() => setFormFullSync((v) => !v)}
-                        style={{
-                          paddingVertical: 6,
-                          paddingHorizontal: 10,
-                          borderWidth: 1,
-                          borderColor: formFullSync ? C.primary : C.border,
-                          borderRadius: 14,
-                        }}
-                      >
-                        <Text
-                          style={{ color: formFullSync ? C.primary : C.text, fontWeight: "600" }}
-                        >
-                          {formFullSync ? "On" : "Off"}
-                        </Text>
-                      </TouchableOpacity>
-                    </View>
-                    <View style={{ flexDirection: "row", gap: 10, marginTop: 8 }}>
-                      <TouchableOpacity
-                        onPress={() => saveSettings(item)}
-                        style={{
-                          backgroundColor: "#111",
-                          padding: 12,
-                          borderRadius: 8,
-                          alignItems: "center",
-                        }}
-                      >
-                        <Text style={{ color: "#fff", fontWeight: "600" }}>Save</Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        onPress={() => setOpenSettingsFor(null)}
-                        style={{
-                          padding: 12,
-                          borderRadius: 8,
-                          alignItems: "center",
-                          borderWidth: 1,
-                          borderColor: C.border,
-                        }}
-                      >
-                        <Text style={{ color: C.text, fontWeight: "600" }}>Cancel</Text>
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-                ) : null}
+        <FlatList
+          data={servers}
+          keyExtractor={(s) => s.id}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ padding: 16 }}
+          ListHeaderComponent={
+            <View style={{ gap: 12, marginBottom: 20 }}>
+              <Text
+                accessibilityRole="header"
+                style={{ fontSize: 24, fontWeight: "700", color: C.text }}
+              >
+                {servers.length ? "Servers" : "Connect to Open WebUI"}
+              </Text>
+              <Field
+                label="Server address"
+                placeholder="chat.example.com"
+                autoCapitalize="none"
+                autoCorrect={false}
+                keyboardType="url"
+                returnKeyType="go"
+                value={address}
+                onChangeText={(v) => {
+                  setAddress(v);
+                  setError(null);
+                }}
+                onSubmitEditing={() => void connect()}
+              />
+              {error && (
+                <Text accessibilityRole="alert" style={{ color: C.danger }}>
+                  {error}
+                </Text>
+              )}
+              <PrimaryButton label="Connect" busy={connecting} onPress={() => void connect()} />
+            </View>
+          }
+          renderItem={({ item }) => (
+            <View style={{ borderTopWidth: 1, borderTopColor: C.separator }}>
+              <View style={{ flexDirection: "row", alignItems: "center" }}>
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open ${item.label || item.url}`}
+                  onPress={() => void open(item.id)}
+                  style={{ flex: 1, paddingVertical: 14 }}
+                >
+                  <Text style={{ fontWeight: "600", color: C.text }} numberOfLines={1}>
+                    {item.label || safeGetHost(item.url)}
+                  </Text>
+                  <Text style={{ color: C.muted, fontSize: 12 }} numberOfLines={1}>
+                    {item.url}
+                  </Text>
+                </TouchableOpacity>
+                <LinkButton
+                  label={editing === item.id ? "Close" : "Settings"}
+                  accessibilityLabel={`Settings for ${item.label || item.url}`}
+                  onPress={() => setEditing((v) => (v === item.id ? null : item.id))}
+                />
               </View>
-            )}
-            ListEmptyComponent={<Text style={{ color: C.muted }}>No servers added yet.</Text>}
-            ItemSeparatorComponent={() => (
-              <View style={{ height: 1, backgroundColor: C.separator }} />
-            )}
-          />
-
-          <View style={{ height: 12 }} />
-          <TouchableOpacity
-            onPress={proceed}
-            style={{
-              backgroundColor: C.primary,
-              padding: 14,
-              borderRadius: 10,
-              alignItems: "center",
-            }}
-          >
-            <Text style={{ color: "#fff", fontWeight: "700" }}>Continue</Text>
-          </TouchableOpacity>
-
-          <View style={{ alignItems: "center", marginTop: 12 }}>
-            <Link href="/offline" asChild>
-              <TouchableOpacity>
-                <Text style={{ color: C.primary }}>Offline content</Text>
-              </TouchableOpacity>
-            </Link>
-          </View>
-        </View>
+              {editing === item.id && (
+                <ServerSettingsForm
+                  item={item}
+                  onRemove={() => void remove(item)}
+                  onSaved={() => {
+                    setEditing(null);
+                    void reload();
+                  }}
+                />
+              )}
+            </View>
+          )}
+          ListFooterComponent={
+            <View style={{ alignItems: "center", marginTop: 12 }}>
+              <LinkButton label="Saved chats" onPress={() => router.push("/offline")} />
+            </View>
+          }
+        />
       </KeyboardAvoidingView>
     </SafeAreaView>
+  );
+}
+
+function ServerSettingsForm({
+  item,
+  onSaved,
+  onRemove,
+}: {
+  item: ServerItem;
+  onSaved: () => void;
+  onRemove: () => void;
+}) {
+  const C = useTheme();
+  const host = safeGetHost(item.url) ?? "";
+  const [label, setLabel] = useState(item.label ?? "");
+  const [limit, setLimit] = useState("");
+  const [rps, setRps] = useState("");
+  const [autoSync, setAutoSync] = useState(true);
+
+  useEffect(() => {
+    void getSettings(host).then((s) => {
+      setLimit(String(s.limitConversations));
+      setRps(String(s.rps));
+      setAutoSync(s.fullSyncOnLoad);
+    });
+  }, [host]);
+
+  const save = async () => {
+    const clamp = (v: string, max: number) => {
+      const n = Number.parseInt(v, 10);
+      return Number.isFinite(n) ? Math.max(1, Math.min(max, n)) : undefined;
+    };
+    const limitConversations = clamp(limit, 500);
+    const requests = clamp(rps, 50);
+    await setSettings(host, {
+      ...(limitConversations && { limitConversations }),
+      ...(requests && { rps: requests }),
+      fullSyncOnLoad: autoSync,
+    });
+    const list = await getServers();
+    await saveServers(
+      list.map((s) => (s.id === item.id ? { ...s, label: label.trim() || undefined } : s))
+    );
+    onSaved();
+  };
+
+  return (
+    <View
+      style={{ gap: 12, padding: 12, marginBottom: 12, borderRadius: 10, backgroundColor: C.card }}
+    >
+      <Field label="Name (optional)" value={label} onChangeText={setLabel} />
+      <Field
+        label="Recent chats to save (1–500)"
+        keyboardType="number-pad"
+        value={limit}
+        onChangeText={setLimit}
+      />
+      <Field
+        label="Requests per second (1–50)"
+        keyboardType="number-pad"
+        value={rps}
+        onChangeText={setRps}
+      />
+      <View style={{ flexDirection: "row", alignItems: "center", minHeight: 44 }}>
+        <Text style={{ color: C.text, flex: 1 }}>Save chats automatically</Text>
+        <Switch
+          accessibilityLabel="Save chats automatically"
+          value={autoSync}
+          onValueChange={setAutoSync}
+          trackColor={{ true: C.button }}
+        />
+      </View>
+      <PrimaryButton label="Save" onPress={() => void save()} />
+      <View style={{ alignItems: "center" }}>
+        <LinkButton danger label="Remove server" onPress={onRemove} />
+      </View>
+    </View>
   );
 }
