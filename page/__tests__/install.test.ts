@@ -237,6 +237,38 @@ it("hands generated files to the app", async () => {
   ]);
 });
 
+it("saves linked files instead of leaving the chat, however they are opened", async () => {
+  const url = "/api/v1/files/1/content";
+  network.mockImplementation(async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => "attachment; filename*=UTF-8''r%C3%A9sum%C3%A9.txt" },
+    blob: async () => new Blob(["hi"], { type: "text/plain" }),
+  }));
+  document.body.innerHTML = `<a href="${url}" target="_blank"><i>Open file</i></a>
+    <a id="page" href="/workspace">Workspace</a>`;
+  const click = (selector: string) => {
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+    document.querySelector(selector)!.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  expect(click("i")).toBe(true);
+  await flush();
+  window.open(`http://localhost${url}`, "_blank");
+  await flush();
+  expect(network.mock.calls.map((c) => c[0])).toEqual(Array(2).fill(`${url}?attachment=true`));
+  expect(ofType("downloadBlob").map((m) => (m as { filename: string }).filename)).toEqual([
+    "résumé.txt",
+    "résumé.txt",
+  ]);
+  expect(ofType("externalLink")).toEqual([]);
+  document.addEventListener("click", (e) => e.preventDefault(), { once: true }); // jsdom can't leave
+  messages = [];
+  click("#page");
+  await flush();
+  expect(messages).toEqual([]);
+});
+
 it("tells the app while the site fetches a file to save, but not one to show", async () => {
   const url = "/api/v1/files/1/content?attachment=";
   const active = () => ofType("downloading").map((m) => (m as { active: boolean }).active);

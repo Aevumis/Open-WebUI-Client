@@ -21,7 +21,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 ### Added
 - Connect by typing just the server's address; the last server reopens on launch
 - Saved chats are shown when the server can't be reached
-- Outbox screen; search in message text; downloads are saved to the Downloads folder, with a message to open or share the file and a silent notification to find it later (on Android 9 and older, and on iOS, they open the share sheet)
+- Outbox screen; search in message text; downloads are saved to the Downloads folder, with a message to open or share the file and a silent notification to find it later. This includes links to uploaded files, which used to replace the chat (on Android 9 and older, and on iOS, they open the share sheet)
 - Share text and links from other apps, and on Android also images, videos and other files (up to 100 MB each). You choose the chat, with a search through all chats on the server
 - Queued messages are sent and chats refreshed while the app is closed, with notifications. On Open WebUI 0.14 and later you allow this once
 - Checks on every pull request, including against real Open WebUI servers

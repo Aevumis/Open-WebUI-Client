@@ -188,6 +188,26 @@ test("adds shared files to a new chat, without sending them", async () => {
   assert.equal(await page.evaluate(() => location.pathname), "/");
 });
 
+test("saves a linked file under its own name, and stays in the chat", async () => {
+  await page.evaluate(async () => {
+    const form = new FormData();
+    form.append("file", new File(["linked"], "plan für 2027.txt", { type: "text/plain" }));
+    const token = localStorage.getItem("token");
+    const headers: HeadersInit = token ? { authorization: `Bearer ${token}` } : {};
+    const res = await fetch("/api/v1/files/", { method: "POST", body: form, headers });
+    const a = document.createElement("a");
+    a.href = `/api/v1/files/${(await res.json()).id}/content`;
+    a.target = "_blank";
+    document.body.append(a);
+    a.click();
+    a.remove();
+  });
+  const saved = (await message("downloadBlob")) as { filename: string; base64: string };
+  assert.equal(saved.filename, "plan für 2027.txt");
+  assert.equal(Buffer.from(saved.base64, "base64").toString(), "linked");
+  assert.equal(await page.evaluate(() => location.pathname), "/");
+});
+
 test("adds shared text and files to an existing chat, and says when it is gone", async () => {
   const chat = { models: ["stub-model"], history: { messages: {}, currentId: null }, messages: [] };
   const { json } = await request("POST", "/api/v1/chats/new", { chat: { title: "S", ...chat } });

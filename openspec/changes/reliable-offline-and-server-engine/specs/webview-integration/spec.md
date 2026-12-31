@@ -46,6 +46,10 @@ Files made by the page SHALL be saved to the Downloads folder on Android 10 and 
 - **AND** a message at the top offers to open or share it for about 6 seconds
 - **AND** a silent notification that opens the file stays until it is tapped or cleared, if notifications are allowed
 
+#### Scenario: Link to an uploaded file
+- **WHEN** the user opens a link to a file on the server
+- **THEN** the file is saved like any other download, and the chat stays open
+
 #### Scenario: Slow download
 - **WHEN** fetching a file to save takes longer than a second
 - **THEN** the app shows that it is downloading until the file is saved or has failed

@@ -492,9 +492,23 @@ function installSendInterception(post: (m: PageMessage) => void, isOnline: () =>
   );
 }
 
+const FILE_PATH = /\/api\/v1\/files\/[^/]+\/content(\/[^/]+)?$/;
+
+/**
+ * Links to an uploaded file expect a new tab. Here the file would take the place of the chat, and
+ * another browser isn't signed in, so save it instead. Returns false for other links.
+ */
+function saveLinkedFile(link: URL, post: (m: PageMessage) => void): boolean {
+  if (link.origin !== window.location.origin || !FILE_PATH.test(link.pathname)) return false;
+  // Only then does the server always send the name.
+  sendFile(window.fetch(`${link.pathname}?attachment=true`), null, post);
+  return true;
+}
+
 function installLinks(post: (m: PageMessage) => void) {
   const openExternal = (url: string) => {
     const href = new URL(url, window.location.href);
+    if (saveLinkedFile(href, post)) return;
     if (/^https?:$/.test(href.protocol)) post({ type: "externalLink", url: href.toString() });
   };
   window.open = (url) => {
@@ -505,7 +519,11 @@ function installLinks(post: (m: PageMessage) => void) {
     "click",
     (e) => {
       const a = (e.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
-      if (!a || !/^https?:$/.test(a.protocol) || a.origin === window.location.origin) return;
+      if (!a || !/^https?:$/.test(a.protocol)) return;
+      if (a.origin === window.location.origin) {
+        if (saveLinkedFile(new URL(a.href), post)) e.preventDefault();
+        return;
+      }
       e.preventDefault();
       openExternal(a.href);
     },
@@ -525,11 +543,28 @@ function downloadStarted(post: (m: PageMessage) => void): () => void {
   };
 }
 
-function sendFile(response: Promise<Response>, filename: string, post: (m: PageMessage) => void) {
+/** The name in a Content-Disposition header, as Open WebUI writes it. */
+function nameFrom(res: Response): string {
+  const name = /filename\*=UTF-8''([^;]+)/i.exec(res.headers.get("content-disposition") ?? "")?.[1];
+  try {
+    return name ? decodeURIComponent(name) : "file";
+  } catch {
+    return "file";
+  }
+}
+
+/** @param filename - Null to use the name the server sends. */
+function sendFile(
+  response: Promise<Response>,
+  filename: string | null,
+  post: (m: PageMessage) => void
+) {
   const end = downloadStarted(post);
+  let name = filename;
   response
     .then((r) => {
       if (!r.ok) throw new Error(`Status ${r.status}`);
+      name ??= nameFrom(r);
       return r.blob();
     })
     .then((blob) => {
@@ -537,7 +572,7 @@ function sendFile(response: Promise<Response>, filename: string, post: (m: PageM
       reader.onloadend = () => {
         post({
           type: "downloadBlob",
-          filename,
+          filename: name ?? "file",
           mime: blob.type || "application/octet-stream",
           base64: String(reader.result).split(",")[1] ?? "",
         });
