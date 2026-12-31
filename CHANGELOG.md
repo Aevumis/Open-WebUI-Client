@@ -11,3 +11,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added/Changed
 - fix(release): make PR creation non-fatal due to permission restrictions (a1eefe9)
+## [1.0.1-rc12] - 2026-12-31
+
+### Added/Changed
+- fix: camera, downloads and sharing files on Android (d47dd35)
