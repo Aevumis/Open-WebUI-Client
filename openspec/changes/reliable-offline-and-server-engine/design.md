@@ -10,7 +10,10 @@ Open WebUI's chat API differs between versions. From 0.9 the server stores the u
 - **SQLite** instead of JSON files, for atomic writes and message-text search (trigram index, works across languages).
 - **Contract tests** run on 0.14.3 and 0.6.30, one version for each protocol.
 
+- **Local notifications only.** The push entitlement that `expo-notifications` adds is removed, so no push-enabled profile is needed.
+- **Shared text is pasted** into the composer. Inserting several lines any other way loses the text on 0.6.
+
 ## Risks
 
 - The page script depends on Open WebUI's markup. The contract tests detect changes only for the versions they run.
-- On 0.14 nothing can sync or send unless the page is open, which also rules out background sync there.
+- On 0.14 nothing can sync or send unless the page is open, so background sync skips those servers.

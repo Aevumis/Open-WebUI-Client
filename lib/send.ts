@@ -51,6 +51,20 @@ async function isReplyRunning(api: Transport, chatId: string): Promise<boolean |
   return isOk(r) && Array.isArray(ids) ? ids.length > 0 : null;
 }
 
+/** Whether the latest reply in a chat is complete. */
+export async function isReplyFinished(api: Transport, chatId: string): Promise<boolean> {
+  try {
+    const running = await isReplyRunning(api, chatId);
+    if (running !== null) return !running;
+    const { json } = await api.request(`/api/v1/chats/${chatId}`);
+    const history = (json as ConversationData | undefined)?.chat?.history;
+    const last = history?.currentId ? history.messages[history.currentId] : undefined;
+    return last?.role === "assistant" && last.done === true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Sends one queued message the way the web app would: attached to the end of its chat, with a
  * reply generated in the background. Safe to call again with the same item after any failure.

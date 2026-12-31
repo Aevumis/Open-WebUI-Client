@@ -117,3 +117,13 @@ it("does nothing in the background after it is released", async () => {
   await new Promise((r) => setTimeout(r, 50));
   expect(nativeCalls).toEqual([]);
 });
+
+it("catches up again each time the app is reopened", async () => {
+  const stop = engine.start();
+  await until("the first sync", chatIsSaved);
+  await until("the end of the sync", () => engine.getState().sync.status === "idle");
+  stop();
+  server.addChat("c2", NOW + 10, [{ id: "u", role: "user", content: "new", parentId: null }]);
+  cleanup.push(engine.start());
+  await until("the new chat", async () => (await getCacheIndex()).some((c) => c.id === "c2"));
+});

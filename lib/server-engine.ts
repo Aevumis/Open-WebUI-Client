@@ -8,6 +8,7 @@ import {
 } from "./constants";
 import { getErrorMessage } from "./error-utils";
 import { warn as logWarn } from "./log";
+import { askForNotifications } from "./notifications";
 import { countOutbox, drain, enqueue } from "./outbox";
 import { probeServer } from "./reachability";
 import { getSettings } from "./settings";
@@ -85,6 +86,8 @@ export class ServerEngine {
   /** Keeps the engine running until the returned function is called. */
   start(): () => void {
     if (this.users++ === 0) {
+      // Forget an earlier "online", so that the first answer counts as coming back and catches up.
+      if (this.state.connection === "online") this.set({ connection: "checking" });
       void this.refresh();
       this.stopNetInfo = NetInfo.addEventListener((net) => {
         // No network at all is certain; anything else needs the server's own answer.
@@ -161,6 +164,8 @@ export class ServerEngine {
   async queueMessage(chatId: string, body: OutboxBody): Promise<void> {
     await enqueue(this.host, { chatId, body });
     await this.refresh();
+    // Only with a token can we send while the app is closed, and so have something to announce.
+    if (await getToken(this.host)) void askForNotifications();
     // The page may have noticed the outage before we did.
     void this.checkConnection();
     this.scheduleDrain();
@@ -191,7 +196,8 @@ export class ServerEngine {
     this.outboxTimer = setTimeout(() => void this.drainNow(), OUTBOX_POLL_INTERVAL);
   }
 
-  private async autoSync() {
+  /** Syncs unless the user turned automatic saving off. */
+  async autoSync(): Promise<void> {
     if ((await getSettings(this.host)).fullSyncOnLoad) await this.syncNow();
   }
 
@@ -249,6 +255,8 @@ export class ServerEngine {
     // The page's own session may outlive the token we captured from it, so try that before asking.
     if (kind === "native") {
       await clearToken(this.host);
+      // In the background no page can answer. The next start will try it.
+      if (this.users === 0) return;
       if (await getTransport(this.baseUrl)) {
         // Deferred, because the sync or drain that called us is still finishing.
         setTimeout(() => this.catchUp(), 0);

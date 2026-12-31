@@ -17,10 +17,12 @@ Queued messages were posted without a model or history and deleted after 10 fail
 
 ### New Capabilities
 - `contract-testing`: checks against real Open WebUI servers
+- `background-delivery`: background sync and sending, with notifications
+- `share-to-chat`: text shared from other apps
 
 ### Modified Capabilities
 - `server-management`, `webview-integration`, `offline-message-queue`, `conversation-sync`, `conversation-cache`, `offline-browsing`, `app-shell`
 
 ## Impact
 
-New native modules (`expo-sqlite`, `expo-secure-store`) require a new native build. Offline attachments, background tasks, share-to-chat and notifications are not included.
+New native modules require a new native build. On iOS the share extension is a second target (`com.aevumis.openwebuiclient` plus a suffix) with an app group, so it needs its own provisioning profile. Offline attachments are not included.

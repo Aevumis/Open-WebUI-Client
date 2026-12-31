@@ -18,6 +18,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - Connect by typing just the server's address; the last server reopens on launch
 - Saved chats are shown when the server can't be reached
 - Outbox screen; search in message text; Android downloads open the share sheet
+- Share text and links from other apps to a new chat
+- Queued messages are sent and chats refreshed while the app is closed, with notifications (Open WebUI before 0.14)
 - Checks on every pull request, including against real Open WebUI servers
 
 ### Security

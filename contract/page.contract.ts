@@ -5,7 +5,13 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
 import { launch, type Browser, type Page } from "puppeteer-core";
-import { pageScript, parsePageMessage, requestScript, setOnlineScript } from "../lib/bridge";
+import {
+  composeScript,
+  pageScript,
+  parsePageMessage,
+  requestScript,
+  setOnlineScript,
+} from "../lib/bridge";
 
 const BASE = process.env.OWUI_URL!;
 const HOST = new URL(BASE).host;
@@ -137,4 +143,18 @@ test("queues a message in an existing chat and clears the composer when offline"
   await until("an empty composer", async () => (await composerText()) === "");
   // The site must not have shown it as sent.
   assert.equal(await page.evaluate(() => document.body.innerText.includes("queue me")), false);
+});
+
+test("puts shared text in the composer of a new chat, without sending it", async () => {
+  const text = "First line\nhttps://example.com/a?b=1";
+  await page.evaluate(composeScript(text, BASE));
+  // An open chat is left first; the app then asks again.
+  await message("ready");
+  assert.equal(await page.evaluate(() => location.pathname), "/");
+  await page.evaluate(composeScript(text, BASE));
+  await message("composed");
+  // Some versions keep the unsent draft of the earlier test, which must not be lost either.
+  const composed = (await composerText()).replace(/\n+/g, "\n");
+  assert.ok([text, `brand new\n${text}`].includes(composed), composed);
+  assert.equal(await page.evaluate(() => location.pathname), "/");
 });

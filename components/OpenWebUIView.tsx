@@ -2,11 +2,12 @@ import * as FileSystem from "expo-file-system/legacy";
 import * as Haptics from "expo-haptics";
 import * as Sharing from "expo-sharing";
 import * as WebBrowser from "expo-web-browser";
-import React, { useCallback, useEffect, useMemo, useRef } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useColorScheme } from "react-native";
 import Toast from "react-native-toast-message";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import {
+  composeScript,
   downloadScript,
   pageScript,
   parsePageMessage,
@@ -24,7 +25,14 @@ import { debug as logDebug, warn as logWarn } from "../lib/log";
 import type { ServerEngine } from "../lib/server-engine";
 import { STORAGE_KEYS } from "../lib/storage-keys";
 import { getStorageJSON, setStorageJSON } from "../lib/storage-utils";
-import { NetworkError, parseJSON, registerPageTransport, type ApiResponse } from "../lib/transport";
+import { setPendingShare, usePendingShare } from "../lib/share";
+import {
+  joinUrl,
+  NetworkError,
+  parseJSON,
+  registerPageTransport,
+  type ApiResponse,
+} from "../lib/transport";
 import { ConversationData, OutboxBody } from "../lib/types";
 import { safeParseUrl } from "../lib/url-utils";
 
@@ -35,10 +43,13 @@ type Pending = { resolve: (r: ApiResponse) => void; reject: (e: Error) => void }
 export default function OpenWebUIView({
   engine,
   online,
+  chatId,
   onLoadFailed,
 }: {
   engine: ServerEngine;
   online: boolean;
+  /** Opens this chat instead of a new one. */
+  chatId?: string;
   onLoadFailed: () => void;
 }) {
   const { baseUrl, host } = engine;
@@ -47,6 +58,7 @@ export default function OpenWebUIView({
   const nonce = useMemo(() => uuid(), []);
   const pending = useRef(new Map<string, Pending>());
   const unregister = useRef<(() => void) | null>(null);
+  const [signedIn, setSignedIn] = useState(false);
   const signingIn = useRef(true);
 
   // Later changes are sent to the running page, so the script itself stays the same.
@@ -58,6 +70,12 @@ export default function OpenWebUIView({
   const inject = useCallback((js: string) => webref.current?.injectJavaScript(js), []);
   useEffect(() => inject(setOnlineScript(online)), [inject, online]);
   useEffect(() => inject(setDarkScript(dark)), [inject, dark]);
+
+  // Shared text waits until there is a signed-in page to put it in.
+  const share = usePendingShare();
+  useEffect(() => {
+    if (share && signedIn) inject(composeScript(share, baseUrl));
+  }, [share, signedIn, inject, baseUrl]);
 
   /** Requests in flight die with the page they were made from. */
   const disconnectPage = useCallback(() => {
@@ -100,12 +118,15 @@ export default function OpenWebUIView({
       switch (msg.type) {
         case "installed":
           signingIn.current = false;
+          setSignedIn(false);
           inject(setOnlineScript(latest.current.online) + setDarkScript(latest.current.dark));
           break;
         case "ready":
+          setSignedIn(true);
           connectPage();
           break;
         case "signedOut":
+          setSignedIn(false);
           disconnectPage();
           engine.signedOut();
           break;
@@ -147,6 +168,9 @@ export default function OpenWebUIView({
             text1: "You’re offline",
             text2: "New chats need a connection. Messages in existing chats can be queued.",
           });
+          break;
+        case "composed":
+          setPendingShare(null);
           break;
         case "cacheResponse":
           await cacheApiResponse(host, {
@@ -202,7 +226,7 @@ export default function OpenWebUIView({
   return (
     <WebView
       ref={webref}
-      source={{ uri: baseUrl }}
+      source={{ uri: chatId ? joinUrl(baseUrl, `/c/${chatId}`) : baseUrl }}
       setSupportMultipleWindows={false}
       sharedCookiesEnabled
       thirdPartyCookiesEnabled

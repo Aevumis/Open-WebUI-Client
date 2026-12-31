@@ -15,6 +15,9 @@ Everything here is independent of the screens. `server-engine.ts` ties it togeth
 - **`bridge.ts`**: messages between the app and the page, validated on arrival
 - **`generated/page-script.ts`**: built from `page/install.ts` by `npm run build:page`; don't edit
 - **`chat-content.ts`**: reads Open WebUI's chat format, including its timestamps in seconds
+- **`background-task.ts`**, **`background.ts`**: what happens while the app is closed
+- **`notifications.ts`**: local notifications and what tapping them opens
+- **`share.ts`**: text shared from other apps, until it is in the composer
 - **`mutex.ts`**: a lock that is not re-entrant, used for database writes
 - **`theme.ts`**: shared colours
 

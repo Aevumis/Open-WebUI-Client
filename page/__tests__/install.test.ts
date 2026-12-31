@@ -3,6 +3,7 @@ import {
   pageScript,
   parsePageMessage,
   requestScript,
+  composeScript,
   downloadScript,
   setOnlineScript,
 } from "../../lib/bridge";
@@ -80,15 +81,28 @@ it("downloads a file with the page's session, and reports a refusal", async () =
   expect(ofType("downloadFailed")).toHaveLength(1);
 });
 
+it("adds shared text again when the site clears the composer while starting", async () => {
+  window.history.pushState({}, "", "/");
+  document.body.innerHTML = `<textarea id="chat-input">draft</textarea>`;
+  const el = document.querySelector("textarea")!;
+  run(composeScript("shared", "http://localhost/"));
+  await new Promise((r) => setTimeout(r, 400));
+  expect(el.value).toBe("draft\nshared");
+  el.value = "";
+  await new Promise((r) => setTimeout(r, 1700));
+  expect(el.value).toBe("shared");
+  expect(ofType("composed")).toHaveLength(1);
+});
+
 it("follows signing out and in again", async () => {
-  jest.useRealTimers();
   const wait = () => new Promise((r) => setTimeout(r, 600));
   await wait();
+  messages = [];
   window.history.pushState({}, "", "/auth");
   await wait();
   window.history.pushState({}, "", "/");
   await wait();
-  expect(messages.map((m) => m.type)).toEqual(["ready", "signedOut", "ready"]);
+  expect(messages.map((m) => m.type)).toEqual(["signedOut", "ready"]);
 });
 
 it("applies the device theme", () => {

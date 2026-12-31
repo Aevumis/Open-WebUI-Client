@@ -10,11 +10,12 @@ import { LinkButton, PrimaryButton } from "../components/ui";
 import { useEngineState } from "../hooks/useServerEngine";
 import { getEngine, type EngineState, type ServerEngine } from "../lib/server-engine";
 import { getServers } from "../lib/servers";
+import { usePendingShare } from "../lib/share";
 import { useTheme } from "../lib/theme";
 import { ServerItem } from "../lib/types";
 
 export default function ClientScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, chat } = useLocalSearchParams<{ id: string; chat?: string }>();
   const C = useTheme();
   const [server, setServer] = useState<ServerItem | null>(null);
 
@@ -30,7 +31,7 @@ export default function ClientScreen() {
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: C.bg }} edges={["top", "bottom"]}>
       {server && engine ? (
-        <Client key={server.id} server={server} engine={engine} />
+        <Client key={server.id} server={server} engine={engine} chatId={chat} />
       ) : (
         <ActivityIndicator style={{ flex: 1 }} color={C.accent} />
       )}
@@ -38,7 +39,15 @@ export default function ClientScreen() {
   );
 }
 
-function Client({ server, engine }: { server: ServerItem; engine: ServerEngine }) {
+function Client({
+  server,
+  engine,
+  chatId,
+}: {
+  server: ServerItem;
+  engine: ServerEngine;
+  chatId?: string;
+}) {
   const C = useTheme();
   const state = useEngineState(engine)!;
   const [loadFailed, setLoadFailed] = useState(false);
@@ -109,6 +118,7 @@ function Client({ server, engine }: { server: ServerItem; engine: ServerEngine }
     }
   }, [connection]);
 
+  const share = usePendingShare();
   const queued = state.pending + state.failed;
   return (
     <>
@@ -149,6 +159,11 @@ function Client({ server, engine }: { server: ServerItem; engine: ServerEngine }
             <Text style={{ color: C.muted }}>
               You can read your saved chats. The server will open again when it’s back.
             </Text>
+            {share && (
+              <Text style={{ color: C.muted }}>
+                The text you shared will be added to a new chat then.
+              </Text>
+            )}
             <PrimaryButton label="Try again" onPress={retry} />
           </View>
           <ChatList host={engine.host} emptyText="No chats from this server are saved yet." />
@@ -157,6 +172,7 @@ function Client({ server, engine }: { server: ServerItem; engine: ServerEngine }
         <OpenWebUIView
           key={attempt}
           engine={engine}
+          chatId={chatId}
           online={connection !== "offline"}
           onLoadFailed={onLoadFailed}
         />

@@ -12,12 +12,14 @@ This project, "Open WebUI Client", is an open-source mobile application. We care
 ## What the app does on your device
 
 - Stores configuration, cached conversations and queued messages locally on your device, and authentication tokens in the system's secure storage (Keychain on iOS, Keystore-encrypted storage on Android). This data remains on-device unless you explicitly remove it or uninstall the app.
-- May request device permissions (e.g., microphone, camera, location) to enable features surfaced by the embedded web app. Permission prompts are system-managed and optional.
+- May request device permissions (e.g., microphone, camera, location) to enable features surfaced by the embedded web app, and to show notifications. Permission prompts are system-managed and optional.
 
 ## What is sent over the network
 
 - When you connect to an Open WebUI instance, data is exchanged directly between your device and that server (which you choose and control). This includes requests initiated by you within the app/WebView.
-- Offline messages are queued on-device and sent to your chosen server once connectivity resumes.
+- Offline messages are queued on-device and sent to your chosen server once connectivity resumes. For servers that support it, this and refreshing saved chats can also happen while the app is closed.
+- Notifications are created on your device, not sent through a push service, and don't contain chat text.
+- Text you share to the app from other apps is placed in a new chat, and is sent only when you press send.
 
 ## Third parties
 

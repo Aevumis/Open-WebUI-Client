@@ -20,6 +20,7 @@ export type PageMessage =
       body: Record<string, unknown> | { uiText: string };
     }
   | { type: "cannotQueue" }
+  | { type: "composed" }
   | { type: "cacheResponse"; url: string; data: unknown }
   | { type: "downloadBlob"; filename: string; mime: string; base64: string }
   | { type: "downloadFailed"; detail: string }
@@ -43,6 +44,7 @@ const VALID: { [T in PageMessage["type"]]: (m: Record<string, unknown>) => boole
     isObject(m.body) &&
     (!("uiText" in m.body) || isString(m.body.uiText)),
   cannotQueue: () => true,
+  composed: () => true,
   cacheResponse: (m) => isString(m.url) && isObject(m.data),
   downloadBlob: (m) => isString(m.filename) && isString(m.mime) && isString(m.base64),
   downloadFailed: (m) => isString(m.detail),
@@ -74,6 +76,8 @@ const js = (v: unknown) =>
 export const pageScript = (config: PageConfig) => `${PAGE_SCRIPT}(${js(config)});true;`;
 export const setOnlineScript = (v: boolean) => `window.__owui&&window.__owui.setOnline(${v});true;`;
 export const setDarkScript = (v: boolean) => `window.__owui&&window.__owui.setDark(${v});true;`;
+export const composeScript = (text: string, newChatUrl: string) =>
+  `window.__owui&&window.__owui.compose(${js(text)},${js(newChatUrl)});true;`;
 export const downloadScript = (url: string, filename: string) =>
   `window.__owui&&window.__owui.download(${js(url)},${js(filename)});true;`;
 export const requestScript = (

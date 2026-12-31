@@ -3,6 +3,7 @@
 Open WebUI Client is an Expo app that shows an Open WebUI server in a WebView and adds offline support: chats are saved on the device, and messages written offline are sent later.
 
 ```
+index.js             Entry point; also loaded when the system starts the app in the background
 app/                 Screens (Expo Router)
   index.tsx          Migrates old data, then opens the last server or the server list
   servers.tsx        Connect to, configure and remove servers
@@ -13,6 +14,8 @@ components/
   OpenWebUIView.tsx  The WebView and its bridge to the engine
   ChatList.tsx       Searchable saved chats
   ui.tsx             Buttons and the screen header
+  ShareReceiver.tsx  Takes text shared from other apps
+plugins/             Expo config plugins
 hooks/useServerEngine.ts  Engine state for React
 lib/                 Logic without UI, see lib/README.md
 page/install.ts      Script that runs inside the Open WebUI page
@@ -37,6 +40,8 @@ WebView page (page/install.ts) ── bridge.ts ──> OpenWebUIView ──> en
 **Sending a queued message.** `send.ts` reads the chat, adds the message after its latest reply, and starts a completion that the server saves by itself. The message and reply ids are chosen when it is queued. If a response is lost, the next attempt sees whether the reply exists instead of sending again. From 0.9 the server stores the message; before that we update the chat first.
 
 **The page script.** It is TypeScript, compiled to a string by `npm run build:page` (CI checks that it is current). Messages from the page carry a random value per WebView and are validated in `bridge.ts`. It depends on Open WebUI's markup (`#chat-input`, `#send-message-button`), which the contract tests cover.
+
+**In the background.** The system runs `lib/background.ts` now and then while the app is closed. No page is loaded then, so it only covers servers we hold a token for.
 
 ## Conventions
 

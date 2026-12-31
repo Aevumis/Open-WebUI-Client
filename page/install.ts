@@ -11,6 +11,8 @@ type PageApi = {
   setOnline(online: boolean): void;
   setDark(dark: boolean): void;
   request(id: string, path: string, method: string, body: string | null, timeoutMs: number): void;
+  /** Puts text in the composer of a new chat, without sending it. */
+  compose(text: string, newChatUrl: string): void;
   /** Hands a file to the app, using the page's session. */
   download(url: string, filename: string): void;
 };
@@ -49,6 +51,7 @@ export function install(config: PageConfig): void {
       online = v;
     },
     setDark,
+    compose: (text, newChatUrl) => compose(text, newChatUrl, post),
     download: (url, filename) => sendFile(window.fetch(url), filename, post),
     request: (id, path, method, body, timeoutMs) => {
       const controller = new AbortController();
@@ -235,6 +238,75 @@ function readComposer(): { el: HTMLElement; text: string } | null {
   if (!el) return null;
   const text = el instanceof HTMLTextAreaElement ? el.value : (el.innerText ?? el.textContent);
   return { el, text: (text ?? "").trim() };
+}
+
+function compose(text: string, newChatUrl: string, post: (m: PageMessage) => void) {
+  if (currentChatId()) {
+    // The app asks again once that page is ready.
+    window.location.assign(newChatUrl);
+    return;
+  }
+  let ticks = 0;
+  let inserts = 0;
+  let stable = 0;
+  let expected = 0; // Composer length once the text is in; 0 while it isn't.
+  const timer = setInterval(() => {
+    const composer = readComposer();
+    const sent = inserts > 0 && !!currentChatId();
+    if (sent || stable === 4) {
+      clearInterval(timer);
+      post({ type: "composed" });
+      return;
+    }
+    if (++ticks > 480 || inserts >= 5) {
+      clearInterval(timer);
+      post({ type: "log", event: "compose gave up", detail: `ticks ${ticks}, inserts ${inserts}` });
+      return;
+    }
+    // The editor may not be there yet.
+    if (!composer) return;
+    // The site can clear the composer while it is still starting up, so make sure the text stays.
+    // By length, because the editor may reformat it.
+    if (expected && composer.text.length >= expected / 2) {
+      stable++;
+      return;
+    }
+    stable = 0;
+    placeCaretAtEnd(composer.el);
+    // The editor notices where the caret is a moment later.
+    setTimeout(() => {
+      const taken = insert(composer.el, composer.text ? `\n${text}` : text);
+      if (!taken) return;
+      inserts++;
+      const length = readComposer()?.text.length ?? 0;
+      // Taken but not shown: the site can turn long texts into an attachment.
+      expected = length > composer.text.length ? length : 1;
+      if (expected === 1) stable = 4;
+    }, 50);
+  }, 250);
+}
+
+function placeCaretAtEnd(el: HTMLElement) {
+  el.focus();
+  if (el instanceof HTMLTextAreaElement || !el.lastElementChild || !el.innerText.trim()) return;
+  const selection = window.getSelection();
+  selection?.selectAllChildren(el.lastElementChild);
+  selection?.collapseToEnd();
+}
+
+/** Returns whether the text was accepted. */
+function insert(el: HTMLElement, text: string): boolean {
+  if (el instanceof HTMLTextAreaElement) {
+    el.value += text;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    return true;
+  }
+  // As a paste, which the rich-text editor handles itself. Inserting several lines through
+  // execCommand loses the text on 0.6.
+  const clipboardData = new DataTransfer();
+  clipboardData.setData("text/plain", text);
+  const paste = new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true });
+  return !el.dispatchEvent(paste);
 }
 
 function clearComposer(el: HTMLElement) {

@@ -25,6 +25,11 @@ export const OUTBOX_RETRY_MAX_MS = 10 * 60 * 1000;
 export const MAX_OUTBOX_ITEMS = 1000;
 export const STALE_REPLY_MS = 10 * 60 * 1000; // An unfinished reply older than this has died
 
+// Background task
+export const BACKGROUND_INTERVAL_MINUTES = 15; // The shortest the systems allow
+export const BACKGROUND_SEND_BUDGET_MS = 2 * 60 * 1000;
+export const BACKGROUND_REPLY_POLL_MS = 5000;
+
 // UI
 export const SEARCH_DEBOUNCE = 300;
 

@@ -18,7 +18,13 @@
 - [x] 3.3 SQLite with migration
 - [x] 3.4 Contract tests
 
-## 4. Before release
-- [ ] 4.1 New native build
-- [ ] 4.2 Test on an iPhone and an Android phone, including an upgrade from rc8
-- [ ] 4.3 Test single sign-on, camera and microphone, and downloads on both
+## 4. Background and sharing
+- [x] 4.1 Background sync and sending
+- [x] 4.2 Notifications
+- [x] 4.3 Share to chat
+
+## 5. Before release
+- [ ] 5.1 New native build, with a provisioning profile for the iOS share extension
+- [ ] 5.2 Test on an iPhone and an Android phone, including an upgrade from rc8
+- [ ] 5.3 Test single sign-on, camera and microphone, and downloads on both
+- [ ] 5.4 Test background sending, notification taps and sharing on both

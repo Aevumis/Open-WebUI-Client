@@ -18,6 +18,7 @@ export const STORAGE_KEYS = {
   syncVersion: (host: string) => `sync:version:${host}`,
 
   // Set once data from the pre-SQLite cache has been imported
+  NOTIFICATIONS_ASKED: "notifications:asked",
   LEGACY_CACHE_IMPORTED: "migration:chats-imported",
 
   // Service Worker Hints
