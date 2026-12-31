@@ -24,9 +24,11 @@ export type PageMessage =
     }
   | { type: "cannotQueue" }
   | { type: "composed" }
-  /** A new chat is open and can take the shared files. */
+  /** The chosen chat is open and can take the shared files. */
   | { type: "filesWanted" }
   | { type: "filesRefused" }
+  /** The chat to add something to doesn't open, probably because it was deleted. */
+  | { type: "chatMissing" }
   | { type: "cacheResponse"; url: string; data: unknown }
   | { type: "downloadBlob"; filename: string; mime: string; base64: string }
   | { type: "downloadFailed"; detail: string }
@@ -57,6 +59,7 @@ const VALID: { [T in PageMessage["type"]]: (m: Record<string, unknown>) => boole
   composed: () => true,
   filesWanted: () => true,
   filesRefused: () => true,
+  chatMissing: () => true,
   cacheResponse: (m) => isString(m.url) && isObject(m.data),
   downloadBlob: (m) => isString(m.filename) && isString(m.mime) && isString(m.base64),
   downloadFailed: (m) => isString(m.detail),
@@ -89,11 +92,12 @@ const js = (v: unknown) =>
 export const pageScript = (config: PageConfig) => `${PAGE_SCRIPT}(${js(config)});true;`;
 export const setOnlineScript = (v: boolean) => `window.__owui&&window.__owui.setOnline(${v});true;`;
 export const setDarkScript = (v: boolean) => `window.__owui&&window.__owui.setDark(${v});true;`;
-export const composeScript = (text: string, newChatUrl: string) =>
-  `window.__owui&&window.__owui.compose(${js(text)},${js(newChatUrl)});true;`;
+/** @param chatId - Null for a new chat. `url` opens it if another one is open. */
+export const composeScript = (text: string, url: string, chatId: string | null) =>
+  `window.__owui&&window.__owui.compose(${js(text)},${js(url)},${js(chatId)});true;`;
 /** Files go in as attach (then wait for filesWanted), fileChunk..., fileEnd for each, filesEnd. */
-export const attachScript = (newChatUrl: string) =>
-  `window.__owui&&window.__owui.attach(${js(newChatUrl)});true;`;
+export const attachScript = (url: string, chatId: string | null) =>
+  `window.__owui&&window.__owui.attach(${js(url)},${js(chatId)});true;`;
 export const fileChunkScript = (base64: string) =>
   `window.__owui&&window.__owui.fileChunk(${js(base64)});true;`;
 export const fileEndScript = (name: string, type: string) =>

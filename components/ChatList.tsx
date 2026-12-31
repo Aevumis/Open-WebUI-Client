@@ -14,6 +14,8 @@ import { SEARCH_DEBOUNCE } from "../lib/constants";
 import { getErrorMessage } from "../lib/error-utils";
 import { warn as logWarn } from "../lib/log";
 import { useTheme } from "../lib/theme";
+import { mergeChats } from "../lib/server-chats";
+import { useServerChats } from "../hooks/useServerChats";
 
 // Creating a formatter is slow on Android, so don't do it for every row.
 let dateFormat: Intl.DateTimeFormat | null = null;
@@ -22,7 +24,16 @@ function formatDate(ms: number): string {
   return dateFormat.format(ms);
 }
 
-const Row = React.memo(function Row({ item }: { item: CacheIndexItem }) {
+const openSaved = (item: CacheIndexItem) =>
+  router.push({ pathname: "/offline/view", params: { host: item.host, id: item.id } });
+
+const Row = React.memo(function Row({
+  item,
+  onPress,
+}: {
+  item: CacheIndexItem;
+  onPress: (item: CacheIndexItem) => void;
+}) {
   const C = useTheme();
   const title = item.title || "Untitled chat";
   const when = formatDate(item.updatedAt);
@@ -30,9 +41,7 @@ const Row = React.memo(function Row({ item }: { item: CacheIndexItem }) {
     <TouchableOpacity
       accessibilityRole="button"
       accessibilityLabel={`${title}, updated ${when}`}
-      onPress={() =>
-        router.push({ pathname: "/offline/view", params: { host: item.host, id: item.id } })
-      }
+      onPress={() => onPress(item)}
       style={{ padding: 14, borderBottomWidth: 1, borderBottomColor: C.separator }}
     >
       <Text style={{ fontWeight: "600", color: C.text }} numberOfLines={1}>
@@ -43,17 +52,25 @@ const Row = React.memo(function Row({ item }: { item: CacheIndexItem }) {
   );
 });
 
-/** Searchable list of the chats saved on this device. */
+/** Searchable list of the chats saved on this device, and on the server if asked to. */
 export function ChatList({
   host,
   refreshKey,
   emptyText,
+  server,
+  onPick = openSaved,
+  header,
 }: {
   /** Limit to one server. Without it, all are shown with a filter. */
   host?: string;
   /** Change this to reload, e.g. after a sync. */
   refreshKey?: unknown;
   emptyText: string;
+  /** Also look for chats on this server, while it can be reached. */
+  server?: string;
+  onPick?: (item: CacheIndexItem) => void;
+  /** Shown above the chats, and scrolls with them. */
+  header?: React.ReactElement;
 }) {
   const C = useTheme();
   const [query, setQuery] = useState("");
@@ -81,16 +98,19 @@ export function ChatList({
     };
   }, [query, refreshKey]);
 
+  const onServer = useServerChats(server, query);
+
   if (!items) return <ActivityIndicator style={{ padding: 40 }} color={C.accent} />;
 
   const hosts = host ? [] : [...new Set(items.map((i) => i.host))];
   const only = host ?? hostFilter;
-  const visible = only ? items.filter((i) => i.host === only) : items;
+  const saved = only ? items.filter((i) => i.host === only) : items;
+  const visible = server ? mergeChats(saved, onServer.chats) : saved;
 
   return (
     <View style={{ flex: 1 }}>
       <TextInput
-        accessibilityLabel="Search saved chats"
+        accessibilityLabel={server ? "Search chats" : "Search saved chats"}
         placeholder="Search titles and messages"
         placeholderTextColor={C.muted}
         value={query}
@@ -142,12 +162,24 @@ export function ChatList({
         data={visible}
         keyExtractor={(it) => it.key}
         keyboardShouldPersistTaps="handled"
-        renderItem={({ item }) => <Row item={item} />}
+        renderItem={({ item }) => <Row item={item} onPress={onPick} />}
+        ListHeaderComponent={header}
         initialNumToRender={15}
         ListEmptyComponent={
           <Text style={{ color: C.muted, textAlign: "center", padding: 32 }}>
-            {query ? "No chats match your search." : emptyText}
+            {onServer.status === "loading"
+              ? "Searching…"
+              : query
+                ? "No chats match your search."
+                : emptyText}
           </Text>
+        }
+        ListFooterComponent={
+          onServer.status === "failed" ? (
+            <Text style={{ color: C.muted, fontSize: 12, textAlign: "center", padding: 16 }}>
+              Only chats saved on this device are shown, because the server didn’t answer.
+            </Text>
+          ) : null
         }
       />
     </View>

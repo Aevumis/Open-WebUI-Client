@@ -25,6 +25,7 @@ import { cacheApiResponse, readCachedEntry } from "../lib/cache";
 import { NETWORK_TIMEOUT, SHARE_CHUNK_BYTES, SHARE_MAX_BYTES } from "../lib/constants";
 import { getErrorMessage } from "../lib/error-utils";
 import { sanitizeFilename } from "../lib/file-utils";
+import { finishShare } from "../lib/finish-share";
 import { uuid } from "../lib/ids";
 import { debug as logDebug, warn as logWarn } from "../lib/log";
 import { openDownload, saveCookies, saveToDownloads } from "../lib/native-storage";
@@ -32,7 +33,13 @@ import type { ServerEngine } from "../lib/server-engine";
 import type { SessionRequest } from "../lib/session";
 import { STORAGE_KEYS } from "../lib/storage-keys";
 import { getStorageJSON, setStorageJSON } from "../lib/storage-utils";
-import { getPendingShare, setPendingShare, usePendingShare, type SharedFile } from "../lib/share";
+import {
+  getPendingShare,
+  setPendingShare,
+  usePendingShare,
+  type Share,
+  type SharedFile,
+} from "../lib/share";
 import {
   joinUrl,
   NetworkError,
@@ -83,10 +90,16 @@ export default function OpenWebUIView({
 
   // What was shared waits until there is a signed-in page to put it in.
   const share = usePendingShare();
+  const tries = useRef<{ share: Share | null; count: number }>({ share: null, count: 0 });
   useEffect(() => {
-    if (!share || !signedIn) return;
-    inject("text" in share ? composeScript(share.text, baseUrl) : attachScript(baseUrl));
-  }, [share, signedIn, inject, baseUrl]);
+    if (share?.to?.host !== host || !signedIn) return;
+    const { chatId: to } = share.to;
+    if (tries.current.share !== share) tries.current = { share, count: 0 };
+    // Once more after opening the right page. If that isn't where we end up, it won't open.
+    if (++tries.current.count > 3) return chooseAgain();
+    const url = to ? joinUrl(baseUrl, `/c/${to}`) : baseUrl;
+    inject("text" in share ? composeScript(share.text, url, to) : attachScript(url, to));
+  }, [share, signedIn, inject, baseUrl, host]);
 
   /** Requests in flight die with the page they were made from. */
   const disconnectPage = useCallback(() => {
@@ -211,6 +224,9 @@ export default function OpenWebUIView({
           inject(filesEndScript());
           break;
         }
+        case "chatMissing":
+          chooseAgain();
+          break;
         case "filesRefused":
           throw new Error("The page didn’t take the files");
         case "cacheResponse":
@@ -356,14 +372,12 @@ export default function OpenWebUIView({
   );
 }
 
-/** What was shared is in the page now, or can't be; either way our copies are no longer needed. */
-function finishShare() {
+/** Asks for another chat, keeping what was shared. */
+function chooseAgain() {
   const share = getPendingShare();
-  setPendingShare(null);
-  if (!share || !("files" in share)) return;
-  for (const { uri } of share.files) {
-    FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
-  }
+  if (!share?.to) return;
+  setPendingShare({ ...share, to: undefined });
+  Toast.show({ type: "error", text1: "Couldn’t open that chat", text2: "Choose another one." });
 }
 
 class TooLargeError extends Error {}

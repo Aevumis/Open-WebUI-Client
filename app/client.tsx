@@ -234,11 +234,7 @@ function Client({
             <Text style={{ color: C.muted }}>
               You can read your saved chats. The server will open again when it’s back.
             </Text>
-            {share && (
-              <Text style={{ color: C.muted }}>
-                What you shared will be added to a new chat then.
-              </Text>
-            )}
+            {share && <Text style={{ color: C.muted }}>What you shared will be added then.</Text>}
             <PrimaryButton label="Try again" onPress={retry} />
           </View>
           <ChatList host={engine.host} emptyText="No chats from this server are saved yet." />

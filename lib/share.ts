@@ -3,8 +3,17 @@ import { sanitizeFilename } from "./file-utils";
 
 export type SharedFile = { uri: string; name: string; type: string };
 
-/** Shared from another app, and kept until it is in the composer. Files are copies of our own. */
-export type Share = { text: string } | { files: SharedFile[] };
+export type ShareTarget = {
+  host: string;
+  /** Null for a new chat. */
+  chatId: string | null;
+};
+
+/**
+ * Shared from another app, and kept until it is in the composer. Files are copies of our own.
+ * Without a target, the user is asked for one.
+ */
+export type Share = ({ text: string } | { files: SharedFile[] }) & { to?: ShareTarget };
 
 let pending: Share | null = null;
 const listeners = new Set<() => void>();

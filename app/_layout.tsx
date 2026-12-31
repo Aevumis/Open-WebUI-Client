@@ -22,7 +22,14 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <ErrorBoundary name="Root">
         <ShareReceiver />
-        <Stack screenOptions={{ headerShown: false }} />
+        <Stack screenOptions={{ headerShown: false }}>
+          {/* As an overlay, because the server's page has to stay active to search through it:
+              Android holds back its messages while another screen replaces it. */}
+          <Stack.Screen
+            name="share"
+            options={{ presentation: "transparentModal", animation: "slide_from_bottom" }}
+          />
+        </Stack>
       </ErrorBoundary>
       <Toast />
     </SafeAreaProvider>

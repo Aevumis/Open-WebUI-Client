@@ -7,6 +7,7 @@ import { getCacheIndex, readCachedEntry } from "../lib/cache";
 import { messagePath } from "../lib/chat-content";
 import { enqueue, drain, listOutbox } from "../lib/outbox";
 import { probeServer } from "../lib/reachability";
+import { findServerChats } from "../lib/server-chats";
 import { syncServer } from "../lib/sync";
 import { getTransport, nativeTransport, type Transport } from "../lib/transport";
 import {
@@ -111,6 +112,13 @@ beforeAll(async () => {
   await until("the stub model", async () =>
     (await call("GET", "/api/models")).data.some((m: any) => m.id === MODEL)
   );
+});
+
+it("finds chats on the server by title", async () => {
+  const id = await newChat("Zebra crossing notes");
+  expect((await findServerChats(api, HOST, "zebra crossing")).map((c) => c.id)).toEqual([id]);
+  expect((await findServerChats(api, HOST, "")).map((c) => c.id)).toContain(id);
+  expect(await findServerChats(api, HOST, "no such chat anywhere")).toEqual([]);
 });
 
 it("recognises the server", async () => {

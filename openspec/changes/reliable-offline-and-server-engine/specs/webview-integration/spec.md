@@ -38,11 +38,11 @@ Top-level navigation to other hosts SHALL open in the system browser, except whi
 - **THEN** the provider's pages open in the WebView and return to the server
 
 ### Requirement: File Download Handling
-Generated and downloaded files SHALL be offered through the share sheet.
+Files made by the page SHALL be saved to the Downloads folder on Android 10 and later, and offered through the share sheet elsewhere.
 
 #### Scenario: Export on Android
 - **WHEN** the user exports a chat
-- **THEN** the share sheet opens with the file
+- **THEN** the file is saved to Downloads and can be opened from the message, or the share sheet opens with it
 
 ## REMOVED Requirements
 

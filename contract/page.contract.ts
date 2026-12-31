@@ -153,11 +153,11 @@ test("queues a message in an existing chat and clears the composer when offline"
 
 test("puts shared text in the composer of a new chat, without sending it", async () => {
   const text = "First line\nhttps://example.com/a?b=1";
-  await page.evaluate(composeScript(text, BASE));
+  await page.evaluate(composeScript(text, BASE, null));
   // An open chat is left first; the app then asks again.
   await message("ready");
   assert.equal(await page.evaluate(() => location.pathname), "/");
-  await page.evaluate(composeScript(text, BASE));
+  await page.evaluate(composeScript(text, BASE, null));
   await message("composed");
   // Some versions keep the unsent draft of the earlier test, which must not be lost either.
   const composed = (await composerText()).replace(/\n+/g, "\n");
@@ -166,7 +166,7 @@ test("puts shared text in the composer of a new chat, without sending it", async
 });
 
 test("adds shared files to a new chat, without sending them", async () => {
-  await page.evaluate(attachScript(BASE));
+  await page.evaluate(attachScript(BASE, null));
   await message("filesWanted");
   // In two parts, as large files arrive.
   await page.evaluate(fileChunkScript(Buffer.from("abc").toString("base64")));
@@ -186,6 +186,37 @@ test("adds shared files to a new chat, without sending them", async () => {
   });
   await page.waitForSelector("form img, #message-input-container img", { timeout: 10000 });
   assert.equal(await page.evaluate(() => location.pathname), "/");
+});
+
+test("adds shared text and files to an existing chat, and says when it is gone", async () => {
+  const chat = { models: ["stub-model"], history: { messages: {}, currentId: null }, messages: [] };
+  const { json } = await request("POST", "/api/v1/chats/new", { chat: { title: "S", ...chat } });
+  const url = `${BASE}/c/${json.id}`;
+  messages = [];
+  await page.evaluate(attachScript(url, json.id));
+  await message("ready");
+  assert.equal(await page.evaluate(() => location.pathname), `/c/${json.id}`);
+  await page.evaluate(attachScript(url, json.id));
+  await message("filesWanted");
+  await page.evaluate(fileChunkScript(Buffer.from("abc").toString("base64")));
+  await page.evaluate(fileEndScript("for-this-chat.txt", "text/plain"));
+  await page.evaluate(filesEndScript());
+  await message("composed");
+  await page.waitForFunction(() => document.body.innerText.includes("for-this-chat.txt"));
+  messages = [];
+  await page.evaluate(composeScript("and this", url, json.id));
+  await message("composed");
+  assert.equal(await composerText(), "and this");
+
+  const gone = "00000000-0000-4000-8000-000000000000";
+  messages = [];
+  // The app gives up after the third time; the page can also tell by itself.
+  for (let i = 0; i < 3 && !ofTypes("chatMissing").length; i++) {
+    messages = [];
+    await page.evaluate(attachScript(`${BASE}/c/${gone}`, gone));
+    await until("a page", () => ofTypes("ready", "chatMissing", "filesWanted").length);
+  }
+  assert.deepEqual(ofTypes("filesWanted"), []);
 });
 
 test("lets the user approve the app on the site's own page", async (t) => {

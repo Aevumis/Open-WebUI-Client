@@ -1,15 +1,14 @@
-import { router } from "expo-router";
+import { router, usePathname } from "expo-router";
 import { useShareIntent } from "expo-share-intent";
 import { useEffect } from "react";
 import Toast from "react-native-toast-message";
-import { migrateLegacyData } from "../lib/migrate";
-import { getActiveServer } from "../lib/servers";
-import { setPendingShare, shareFiles, shareText } from "../lib/share";
+import { finishShare } from "../lib/finish-share";
+import { getServers } from "../lib/servers";
+import { setPendingShare, shareFiles, shareText, usePendingShare } from "../lib/share";
 
-/** Takes text and files shared from other apps to a new chat on the last used server. */
+/** Takes text and files shared from other apps, and asks which chat they are for. */
 export function ShareReceiver() {
   const { hasShareIntent, shareIntent, resetShareIntent } = useShareIntent();
-
   useEffect(() => {
     if (!hasShareIntent) return;
     const text = shareText(shareIntent);
@@ -21,20 +20,32 @@ export function ShareReceiver() {
       return;
     }
     if (!files.length && !text) return;
+    finishShare(); // Replaces an earlier one that is still waiting.
     setPendingShare(files.length ? { files } : { text });
-    void (async () => {
-      await migrateLegacyData();
-      const server = await getActiveServer();
-      if (server) router.dismissTo({ pathname: "/client", params: { id: server.id } });
+  }, [hasShareIntent, shareIntent, resetShareIntent]);
+
+  const share = usePendingShare();
+  const unaddressed = !!share && !share.to;
+  const pathname = usePathname();
+  useEffect(() => {
+    // The first screen is about to move on by itself.
+    if (!unaddressed || pathname === "/" || pathname === "/share") return;
+    let current = true;
+    void getServers().then((servers) => {
+      if (!current) return;
+      if (servers.length) router.navigate("/share");
       else {
         Toast.show({
           type: "info",
           text1: "Connect to a server first",
-          text2: "What you shared will be added to a new chat.",
+          text2: "Then choose a chat for what you shared.",
         });
       }
-    })();
-  }, [hasShareIntent, shareIntent, resetShareIntent]);
+    });
+    return () => {
+      current = false;
+    };
+  }, [unaddressed, pathname]);
 
   return null;
 }

@@ -11,10 +11,10 @@ type PageApi = {
   setOnline(online: boolean): void;
   setDark(dark: boolean): void;
   request(id: string, path: string, method: string, body: string | null, timeoutMs: number): void;
-  /** Puts text in the composer of a new chat, without sending it. */
-  compose(text: string, newChatUrl: string): void;
-  /** Adds files to the composer of a new chat, without sending them. See attachScript. */
-  attach(newChatUrl: string): void;
+  /** Puts text in the composer of this chat (null: a new one), without sending it. */
+  compose(text: string, url: string, chatId: string | null): void;
+  /** Adds files to the composer of this chat, without sending them. See attachScript. */
+  attach(url: string, chatId: string | null): void;
   fileChunk(base64: string): void;
   fileEnd(name: string, type: string): void;
   filesEnd(): void;
@@ -60,7 +60,7 @@ export function install(config: PageConfig): void {
     },
     setDark,
     savedChat: (id, data) => savedChats.get(id)?.(data),
-    compose: (text, newChatUrl) => compose(text, newChatUrl, post),
+    compose: (text, url, chatId) => compose(text, url, chatId, post),
     ...fileReceiver(post),
     download: (url, filename) => sendFile(window.fetch(url), filename, post),
     request: (id, path, method, body, timeoutMs) => {
@@ -299,10 +299,10 @@ function readComposer(): { el: HTMLElement; text: string } | null {
   return { el, text: (text ?? "").trim() };
 }
 
-function compose(text: string, newChatUrl: string, post: (m: PageMessage) => void) {
-  if (currentChatId()) {
+function compose(text: string, url: string, chatId: string | null, post: (m: PageMessage) => void) {
+  if (currentChatId() !== chatId) {
     // The app asks again once that page is ready.
-    window.location.assign(newChatUrl);
+    window.location.assign(url);
     return;
   }
   let ticks = 0;
@@ -311,7 +311,13 @@ function compose(text: string, newChatUrl: string, post: (m: PageMessage) => voi
   let expected = 0; // Composer length once the text is in; 0 while it isn't.
   const timer = setInterval(() => {
     const composer = readComposer();
-    const sent = inserts > 0 && !!currentChatId();
+    // A new chat gets its id when it is sent.
+    const sent = !chatId && inserts > 0 && !!currentChatId();
+    if (!sent && currentChatId() !== chatId) {
+      clearInterval(timer);
+      post({ type: "chatMissing" });
+      return;
+    }
     if (sent || stable === 4) {
       clearInterval(timer);
       post({ type: "composed" });
@@ -350,19 +356,27 @@ function fileReceiver(
 ): Pick<PageApi, "attach" | "fileChunk" | "fileEnd" | "filesEnd"> {
   let chunks: BlobPart[] = [];
   let files: File[] = [];
+  let chatId: string | null = null;
   return {
-    attach: (newChatUrl) => {
+    attach: (url, id) => {
       chunks = [];
       files = [];
-      if (currentChatId()) {
+      chatId = id;
+      if (currentChatId() !== chatId) {
         // The app asks again once that page is ready.
-        window.location.assign(newChatUrl);
+        window.location.assign(url);
         return;
       }
       let ticks = 0;
       let ready = 0;
       const timer = setInterval(() => {
-        // The site clears the composer while it is starting up.
+        // The site leaves for a new chat when this one doesn't exist.
+        if (currentChatId() !== chatId) {
+          clearInterval(timer);
+          post({ type: "chatMissing" });
+          return;
+        }
+        // It clears the composer while it is starting up.
         ready = readComposer() ? ready + 1 : 0;
         if (ready < 8 && ++ticks < 480) return;
         clearInterval(timer);
@@ -378,6 +392,12 @@ function fileReceiver(
       chunks = [];
     },
     filesEnd: () => {
+      // The user may have opened another chat meanwhile.
+      if (currentChatId() !== chatId) {
+        files = [];
+        post({ type: "chatMissing" });
+        return;
+      }
       const composer = readComposer();
       const clipboardData = new DataTransfer();
       files.forEach((f) => clipboardData.items.add(f));

@@ -86,7 +86,7 @@ it("adds shared text again when the site clears the composer while starting", as
   window.history.pushState({}, "", "/");
   document.body.innerHTML = `<textarea id="chat-input">draft</textarea>`;
   const el = document.querySelector("textarea")!;
-  run(composeScript("shared", "http://localhost/"));
+  run(composeScript("shared", "http://localhost/", null));
   await new Promise((r) => setTimeout(r, 400));
   expect(el.value).toBe("draft\nshared");
   el.value = "";
