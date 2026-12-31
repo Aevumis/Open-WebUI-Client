@@ -347,7 +347,8 @@ jobs:
           name: Open-WebUI-Client ${{ env.VERSION }}
           body_path: RELEASE_NOTES.md
           draft: false
-          prerelease: false
+          # Versions with a suffix, such as 1.0.1-rc9, don't become "Latest".
+          prerelease: ${{ contains(github.ref_name, '-') }}
           fail_on_unmatched_files: false
           files: |
             ${{ env.ANDROID_APK }}
