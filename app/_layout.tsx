@@ -1,12 +1,15 @@
 import { router, Stack } from "expo-router";
 import React, { useEffect } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
-import Toast from "react-native-toast-message";
+import Toast, { type ToastConfig } from "react-native-toast-message";
 import { ErrorBoundary } from "../components/ErrorBoundary";
+import { SavedToast } from "../components/SavedToast";
 import { ShareReceiver } from "../components/ShareReceiver";
 import { registerBackgroundTask } from "../lib/background-task";
 import { migrateLegacyData, tidyStorage } from "../lib/migrate";
 import { onNotificationTap } from "../lib/notifications";
+
+const TOASTS: ToastConfig = { saved: (params) => <SavedToast {...params} /> };
 
 export default function RootLayout() {
   useEffect(() => {
@@ -31,7 +34,7 @@ export default function RootLayout() {
           />
         </Stack>
       </ErrorBoundary>
-      <Toast />
+      <Toast config={TOASTS} />
     </SafeAreaProvider>
   );
 }

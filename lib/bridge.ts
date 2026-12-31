@@ -30,6 +30,8 @@ export type PageMessage =
   /** The chat to add something to doesn't open, probably because it was deleted. */
   | { type: "chatMissing" }
   | { type: "cacheResponse"; url: string; data: unknown }
+  /** Whether any file is being fetched to save it. */
+  | { type: "downloading"; active: boolean }
   | { type: "downloadBlob"; filename: string; mime: string; base64: string }
   | { type: "downloadFailed"; detail: string }
   | { type: "externalLink"; url: string }
@@ -61,6 +63,7 @@ const VALID: { [T in PageMessage["type"]]: (m: Record<string, unknown>) => boole
   filesRefused: () => true,
   chatMissing: () => true,
   cacheResponse: (m) => isString(m.url) && isObject(m.data),
+  downloading: (m) => typeof m.active === "boolean",
   downloadBlob: (m) => isString(m.filename) && isString(m.mime) && isString(m.base64),
   downloadFailed: (m) => isString(m.detail),
   externalLink: (m) => isString(m.url) && /^https?:\/\//i.test(m.url),

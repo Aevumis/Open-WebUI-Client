@@ -1,6 +1,13 @@
 package expo.modules.appstorage
 
+import android.app.DownloadManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ClipData
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -23,6 +30,13 @@ import java.util.zip.InflaterInputStream
 
 private fun inflate(data: ByteArray) =
   InflaterInputStream(data.inputStream()).use { String(it.readBytes()) }
+
+private const val DOWNLOADS = "downloads"
+
+private fun viewIntent(context: Context, uri: Uri) =
+  Intent(Intent.ACTION_VIEW)
+    .setDataAndType(uri, context.contentResolver.getType(uri))
+    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
 
 /** See lib/native-storage.ts. */
 class AppStorageModule : Module() {
@@ -84,11 +98,45 @@ class AppStorageModule : Module() {
     /** Opens a downloaded file in the app for its type. Fails if there is none. */
     AsyncFunction("openDownload") { uri: String ->
       val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
+      context.startActivity(viewIntent(context, Uri.parse(uri)))
+    }
+
+    AsyncFunction("shareDownload") { uri: String ->
+      val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
       val parsed = Uri.parse(uri)
-      context.startActivity(
-        Intent(Intent.ACTION_VIEW)
-          .setDataAndType(parsed, context.contentResolver.getType(parsed))
-          .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+      val send = Intent(Intent.ACTION_SEND)
+        .setType(context.contentResolver.getType(parsed) ?: "application/octet-stream")
+        .putExtra(Intent.EXTRA_STREAM, parsed)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      send.clipData = ClipData.newRawUri(null, parsed) // The permission covers only what is in here.
+      context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    /** Silent, because the app shows a message too. Does nothing if notifications aren't allowed. */
+    AsyncFunction("notifyDownload") { uri: String, name: String ->
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@AsyncFunction
+      val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
+      val manager = context.getSystemService(NotificationManager::class.java)
+      manager.createNotificationChannel(
+        NotificationChannel(DOWNLOADS, "Downloads", NotificationManager.IMPORTANCE_LOW)
+      )
+      val view = viewIntent(context, Uri.parse(uri))
+      // A tap can't report that no app opens the file, so show the list of downloads then.
+      val target = if (view.resolveActivity(context.packageManager) != null) view
+        else Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      val id = uri.hashCode()
+      manager.notify(
+        DOWNLOADS,
+        id,
+        Notification.Builder(context, DOWNLOADS)
+          .setSmallIcon(android.R.drawable.stat_sys_download_done)
+          .setContentTitle(name)
+          .setContentText("Saved to Downloads")
+          .setAutoCancel(true)
+          // Each on its own. Android's group of several would open this app instead of a file.
+          .setGroup(uri)
+          .setContentIntent(PendingIntent.getActivity(context, id, target, PendingIntent.FLAG_IMMUTABLE))
+          .build()
       )
     }
 

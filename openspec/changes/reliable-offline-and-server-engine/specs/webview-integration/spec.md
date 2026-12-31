@@ -42,7 +42,13 @@ Files made by the page SHALL be saved to the Downloads folder on Android 10 and 
 
 #### Scenario: Export on Android
 - **WHEN** the user exports a chat
-- **THEN** the file is saved to Downloads and can be opened from the message, or the share sheet opens with it
+- **THEN** the file is saved to Downloads without asking where, or the share sheet opens with it on Android 9 and older
+- **AND** a message at the top offers to open or share it for about 6 seconds
+- **AND** a silent notification that opens the file stays until it is tapped or cleared, if notifications are allowed
+
+#### Scenario: Slow download
+- **WHEN** fetching a file to save takes longer than a second
+- **THEN** the app shows that it is downloading until the file is saved or has failed
 
 ## REMOVED Requirements
 

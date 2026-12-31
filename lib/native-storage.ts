@@ -9,6 +9,8 @@ const native = requireOptionalNativeModule<{
   saveCookies(): Promise<void>;
   saveToDownloads(name: string, type: string, base64: string): Promise<string | null>;
   openDownload(uri: string): Promise<void>;
+  shareDownload(uri: string): Promise<void>;
+  notifyDownload(uri: string, name: string): Promise<void>;
 }>("AppStorage");
 
 export type Packed = string | Uint8Array;
@@ -51,6 +53,16 @@ export async function saveToDownloads(name: string, type: string, base64: string
 /** Opens a file from saveToDownloads. Rejects if no app can. */
 export async function openDownload(uri: string): Promise<void> {
   await native?.openDownload(uri);
+}
+
+/** Lets the user choose an app to send a file from saveToDownloads to. */
+export async function shareDownload(uri: string): Promise<void> {
+  await native?.shareDownload(uri);
+}
+
+/** Leaves a silent notification that opens the file, also once this app is closed. */
+export async function notifyDownload(uri: string, name: string): Promise<void> {
+  await native?.notifyDownload(uri, name);
 }
 
 /** Deletes shared downloads and photos taken for uploads, once they are old enough to be done with. */

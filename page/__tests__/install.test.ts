@@ -231,8 +231,29 @@ it("hands generated files to the app", async () => {
   a.dispatchEvent(new MouseEvent("click"));
   await flush();
   expect(messages).toEqual([
+    { type: "downloading", active: true },
     { type: "downloadBlob", filename: "chat.txt", mime: "text/plain", base64: "aGk=" },
+    { type: "downloading", active: false },
   ]);
+});
+
+it("tells the app while the site fetches a file to save, but not one to show", async () => {
+  const url = "/api/v1/files/1/content?attachment=";
+  const active = () => ofType("downloading").map((m) => (m as { active: boolean }).active);
+  const file = () => ({ ok: true, status: 200, blob: async () => new Blob(["hi"]) });
+  network.mockImplementation(async () => file());
+  await (await window.fetch(`${url}false`)).blob();
+  expect(active()).toEqual([]);
+  const res = await window.fetch(`${url}true`);
+  expect(active()).toEqual([true]);
+  await res.blob();
+  expect(active()).toEqual([true, false]);
+
+  network.mockResolvedValueOnce({ ok: false, status: 404, blob: async () => new Blob() });
+  await window.fetch(`${url}true`);
+  network.mockRejectedValueOnce(new TypeError("offline"));
+  await expect(window.fetch(`${url}true`)).rejects.toThrow("offline");
+  expect(active()).toEqual([true, false, true, false, true, false]);
 });
 
 describe("parsePageMessage", () => {

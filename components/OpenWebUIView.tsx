@@ -23,12 +23,13 @@ import {
 } from "../lib/bridge";
 import { cacheApiResponse, readCachedEntry } from "../lib/cache";
 import { NETWORK_TIMEOUT, SHARE_CHUNK_BYTES, SHARE_MAX_BYTES } from "../lib/constants";
+import { downloadFailed, saveDownload, setDownloading } from "../lib/downloads";
 import { getErrorMessage } from "../lib/error-utils";
 import { sanitizeFilename } from "../lib/file-utils";
 import { finishShare } from "../lib/finish-share";
 import { uuid } from "../lib/ids";
 import { debug as logDebug, warn as logWarn } from "../lib/log";
-import { openDownload, saveCookies, saveToDownloads } from "../lib/native-storage";
+import { saveCookies } from "../lib/native-storage";
 import type { ServerEngine } from "../lib/server-engine";
 import type { SessionRequest } from "../lib/session";
 import { STORAGE_KEYS } from "../lib/storage-keys";
@@ -107,6 +108,7 @@ export default function OpenWebUIView({
     unregister.current = null;
     pending.current.forEach((p) => p.reject(new NetworkError("The page was closed")));
     pending.current.clear();
+    setDownloading(false);
   }, []);
   useEffect(() => disconnectPage, [disconnectPage]);
   useEffect(() => {
@@ -239,21 +241,13 @@ export default function OpenWebUIView({
         case "externalLink":
           await WebBrowser.openBrowserAsync(msg.url);
           break;
+        case "downloading":
+          setDownloading(msg.active);
+          break;
         case "downloadBlob": {
           const name = sanitizeFilename(msg.filename);
-          const saved = await saveToDownloads(name, msg.mime, msg.base64);
-          if (saved) {
-            Toast.show({
-              type: "success",
-              text1: "Saved to Downloads",
-              text2: `${name}. Tap to open.`,
-              onPress: () =>
-                void openDownload(saved).catch(() =>
-                  Toast.show({ type: "info", text1: "No app can open this file" })
-                ),
-            });
-            break;
-          }
+          if (await saveDownload(name, msg.mime, msg.base64)) break;
+          setDownloading(false);
           const uri = await downloadPath(name);
           await FileSystem.writeAsStringAsync(uri, msg.base64, {
             encoding: FileSystem.EncodingType.Base64,
@@ -288,7 +282,7 @@ export default function OpenWebUIView({
       handle(msg).catch((err) => {
         logWarn("webview", `${msg.type} failed`, { error: getErrorMessage(err) });
         if (msg.type === "downloadBlob" || msg.type === "downloadFailed") {
-          Toast.show({ type: "error", text1: "Couldn’t save the file" });
+          downloadFailed();
         }
         if (msg.type === "filesWanted" || msg.type === "filesRefused") {
           finishShare();

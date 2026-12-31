@@ -11,6 +11,8 @@ const modules = {
     saveCookies: async () => {},
     saveToDownloads: async () => null,
     openDownload: async () => {},
+    shareDownload: async () => {},
+    notifyDownload: async () => {},
   },
 };
 

@@ -513,7 +513,20 @@ function installLinks(post: (m: PageMessage) => void) {
   );
 }
 
+let downloads = 0;
+/** Returns a function to call when this download has ended, one way or another. */
+function downloadStarted(post: (m: PageMessage) => void): () => void {
+  if (++downloads === 1) post({ type: "downloading", active: true });
+  let ended = false;
+  return () => {
+    if (ended) return;
+    ended = true;
+    if (--downloads === 0) post({ type: "downloading", active: false });
+  };
+}
+
 function sendFile(response: Promise<Response>, filename: string, post: (m: PageMessage) => void) {
+  const end = downloadStarted(post);
   response
     .then((r) => {
       if (!r.ok) throw new Error(`Status ${r.status}`);
@@ -521,16 +534,21 @@ function sendFile(response: Promise<Response>, filename: string, post: (m: PageM
     })
     .then((blob) => {
       const reader = new FileReader();
-      reader.onloadend = () =>
+      reader.onloadend = () => {
         post({
           type: "downloadBlob",
           filename,
           mime: blob.type || "application/octet-stream",
           base64: String(reader.result).split(",")[1] ?? "",
         });
+        end();
+      };
       reader.readAsDataURL(blob);
     })
-    .catch((e) => post({ type: "downloadFailed", detail: String(e) }));
+    .catch((e) => {
+      post({ type: "downloadFailed", detail: String(e) });
+      end();
+    });
 }
 
 /** A WebView can't save blob: links itself, so hand their contents to the app. */
@@ -539,6 +557,27 @@ function installDownloads(origFetch: typeof fetch, post: (m: PageMessage) => voi
     if (!a.hasAttribute("download") || !/^(blob|data):/.test(a.href)) return false;
     sendFile(origFetch(a.href), a.download || "download", post);
     return true;
+  };
+
+  // The site fetches an uploaded file itself, and only then clicks a link. From 0.14 the address
+  // tells such a request from one that only shows the file.
+  const siteFetch = window.fetch;
+  window.fetch = async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (!/\/api\/v1\/files\/[^/?]+\/content\?attachment=true/.test(url)) {
+      return siteFetch.call(window, input as RequestInfo, init);
+    }
+    const end = downloadStarted(post);
+    try {
+      const res = await siteFetch.call(window, input as RequestInfo, init);
+      if (!res.ok) end();
+      const blob = res.blob.bind(res);
+      res.blob = () => blob().finally(end);
+      return res;
+    } catch (e) {
+      end();
+      throw e;
+    }
   };
 
   // Libraries usually click a link that was never added to the document, so a listener alone
