@@ -15,6 +15,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - Works with the cookie sessions of Open WebUI 0.14
 - Servers with an `http://` address work on Android
 - Background sync and sending work on Android, which stopped them halfway while the app wasn't visible
+- Closing the app right after opening it no longer signs you out of Open WebUI 0.14 on Android
 
 ### Added
 - Connect by typing just the server's address; the last server reopens on launch
@@ -30,6 +31,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - The server's page stays open while you look at the server list
 - Saving chats waits until the page has loaded; long saved chats open faster
 - The Android app is much smaller. There is now one APK for recent phones and one for older 32-bit phones
+- The app uses far less storage: chats are compressed and kept once, the search index is about 10 times smaller, and files from before a server update are deleted. Existing data is converted on the first launch
+- The Service Worker in `webui-sw/` is no longer needed; pages load faster without it, and saved chats still open in the page while offline
 
 ### Security
 - Tokens are kept in the system's secure storage, and only this server's token is captured

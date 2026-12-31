@@ -53,6 +53,7 @@ export async function removeServer(id: string): Promise<void> {
       STORAGE_KEYS.syncLastTime(host),
       STORAGE_KEYS.syncVersion(host),
       STORAGE_KEYS.swHint(host),
+      STORAGE_KEYS.webVersion(host),
     ]);
   }
   await saveServers(rest);

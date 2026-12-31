@@ -1,11 +1,9 @@
 import * as SQLite from "expo-sqlite";
 import { withLock } from "./mutex";
 
-const SCHEMA_VERSION = 1;
-
 // chats.rid ties each row to its full-text entry. The trigram tokenizer gives substring
 // matches in every script, including those written without spaces.
-const SCHEMA = `
+const V1 = `
 CREATE TABLE IF NOT EXISTS chats (
   rid INTEGER PRIMARY KEY,
   host TEXT NOT NULL,
@@ -35,16 +33,36 @@ CREATE TABLE IF NOT EXISTS outbox (
 CREATE INDEX IF NOT EXISTS outbox_host ON outbox (host, created_at);
 `;
 
+// Stores no text and no positions in the index, which made it several times the size of the chats.
+// Matches are therefore only candidates; searchCache checks them against the chat itself.
+// Rows with packed = 0 are from before this and not in the index yet; see packOldChats.
+const V2 = `
+ALTER TABLE chats ADD COLUMN packed INTEGER NOT NULL DEFAULT 0;
+DROP TABLE chats_fts;
+CREATE VIRTUAL TABLE chats_fts USING fts5(
+  title, body, tokenize='trigram', content='', contentless_delete=1, detail=none
+);
+`;
+
+const MIGRATIONS = [V1, V2];
+
 let opening: Promise<SQLite.SQLiteDatabase> | null = null;
 
 export function getDb(): Promise<SQLite.SQLiteDatabase> {
   if (!opening) {
     opening = (async () => {
       const db = await SQLite.openDatabaseAsync("openwebui.db");
-      await db.execAsync("PRAGMA journal_mode = WAL;");
+      // auto_vacuum only takes effect here on a new database; compactDb converts older ones.
+      // The log is otherwise kept at its largest size ever.
+      await db.execAsync(
+        "PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA journal_size_limit = 0;"
+      );
       const row = await db.getFirstAsync<{ user_version: number }>("PRAGMA user_version");
-      if ((row?.user_version ?? 0) < SCHEMA_VERSION) {
-        await db.execAsync(`BEGIN;${SCHEMA}PRAGMA user_version = ${SCHEMA_VERSION};COMMIT;`);
+      const steps = MIGRATIONS.slice(row?.user_version ?? 0);
+      if (steps.length) {
+        await db.execAsync(
+          `BEGIN;${steps.join("")}PRAGMA user_version = ${MIGRATIONS.length};COMMIT;`
+        );
       }
       return db;
     })();
@@ -76,6 +94,17 @@ export async function writeTx<T>(
       result = await fn(db);
     });
     return result;
+  });
+}
+
+/** Gives space that is no longer used back to the system. Quick when there is little to do. */
+export async function compactDb(): Promise<void> {
+  const db = await getDb();
+  await withLock("db-write", 0, async () => {
+    const row = await db.getFirstAsync<{ auto_vacuum: number }>("PRAGMA auto_vacuum");
+    // 2 = incremental. Databases from older versions have to be rewritten once.
+    const shrink = row?.auto_vacuum === 2 ? "PRAGMA incremental_vacuum;" : "VACUUM;";
+    await db.execAsync(`${shrink}PRAGMA wal_checkpoint(TRUNCATE);`);
   });
 }
 

@@ -28,7 +28,10 @@ export type PageMessage =
   | { type: "downloadBlob"; filename: string; mime: string; base64: string }
   | { type: "downloadFailed"; detail: string }
   | { type: "externalLink"; url: string }
-  | { type: "swStatus"; hasSW: boolean }
+  /** Which build of the site the page runs. Changes when the server is updated. */
+  | { type: "webVersion"; version: string }
+  /** The page couldn't load a chat and asks for the saved copy. */
+  | { type: "savedChat"; id: string; chatId: string }
   | { type: "apiResponse"; id: string; status: number; body: string };
 
 const isString = (v: unknown): v is string => typeof v === "string";
@@ -53,7 +56,8 @@ const VALID: { [T in PageMessage["type"]]: (m: Record<string, unknown>) => boole
   downloadBlob: (m) => isString(m.filename) && isString(m.mime) && isString(m.base64),
   downloadFailed: (m) => isString(m.detail),
   externalLink: (m) => isString(m.url) && /^https?:\/\//i.test(m.url),
-  swStatus: (m) => typeof m.hasSW === "boolean",
+  webVersion: (m) => isString(m.version),
+  savedChat: (m) => isString(m.id) && isString(m.chatId) && /^[0-9a-fA-F-]+$/.test(m.chatId),
   apiResponse: (m) => isString(m.id) && typeof m.status === "number" && isString(m.body),
 };
 
@@ -84,6 +88,8 @@ export const composeScript = (text: string, newChatUrl: string) =>
   `window.__owui&&window.__owui.compose(${js(text)},${js(newChatUrl)});true;`;
 export const downloadScript = (url: string, filename: string) =>
   `window.__owui&&window.__owui.download(${js(url)},${js(filename)});true;`;
+export const savedChatScript = (id: string, data: unknown) =>
+  `window.__owui&&window.__owui.savedChat(${js(id)},${js(data ?? null)});true;`;
 export const requestScript = (
   id: string,
   path: string,

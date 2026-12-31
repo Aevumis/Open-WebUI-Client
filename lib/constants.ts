@@ -18,8 +18,10 @@ export const SYNC_INTERVAL = 5 * 60 * 1000; // Re-sync while a server is open
 export const SYNC_RETRY_INTERVAL = 30 * 1000; // After a failed or partial sync
 
 // Offline chat cache
-export const CACHE_MAX_SIZE_BYTES = 100 * 1024 * 1024; // 100MB
+export const CACHE_MAX_SIZE_BYTES = 100 * 1024 * 1024; // 100MB, before compression
 export const CACHE_EVICTION_TARGET = 0.9; // Evict down to 90% of the limit
+export const SEARCH_BATCH = 64; // Chats read at once to check a match
+export const TEMP_FILE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 // Outbox
 export const OUTBOX_PARALLEL_CHATS = 4;

@@ -1,8 +1,10 @@
+import type { SQLiteDatabase } from "expo-sqlite";
 import { chatUpdatedAt, searchableText } from "./chat-content";
-import { CACHE_EVICTION_TARGET, CACHE_MAX_SIZE_BYTES } from "./constants";
-import { getDb, writeTx } from "./db";
+import { CACHE_EVICTION_TARGET, CACHE_MAX_SIZE_BYTES, SEARCH_BATCH } from "./constants";
+import { compactDb, getDb, writeTx } from "./db";
 import { getErrorMessage } from "./error-utils";
 import { warn as logWarn } from "./log";
+import { contain, pack, unpack, type Packed } from "./native-storage";
 import { ConversationData } from "./types";
 import { safeParseUrl } from "./url-utils";
 
@@ -28,6 +30,28 @@ export function chatIdFromUrl(url: string): string | null {
   return match?.[1] ?? null;
 }
 
+/** The server sends the messages of the current branch twice; the history has all of them. */
+function withoutDuplicates(entry: CachedEntry): CachedEntry {
+  const { chat } = entry.data;
+  if (!chat?.messages || !Object.keys(chat.history?.messages ?? {}).length) return entry;
+  const { messages: _, ...rest } = chat;
+  return { ...entry, data: { ...entry.data, chat: rest } };
+}
+
+async function index(
+  db: SQLiteDatabase,
+  rid: number,
+  title: string | null,
+  data: ConversationData
+) {
+  await db.runAsync("DELETE FROM chats_fts WHERE rowid = ?", [rid]);
+  await db.runAsync("INSERT INTO chats_fts (rowid, title, body) VALUES (?, ?, ?)", [
+    rid,
+    title ?? "",
+    searchableText(data),
+  ]);
+}
+
 /**
  * Stores a conversation, replacing any older copy, and keeps the cache within its size limit.
  * @param minUpdatedAt - Timestamp from the chat list, if newer than the one in the payload
@@ -36,31 +60,26 @@ export async function cacheApiResponse(host: string, entry: CachedEntry, minUpda
   const id = chatIdFromUrl(entry.url);
   if (!id || !entry.data || typeof entry.data !== "object") return;
   const title = entry.title || entry.data.title || entry.data.chat?.title || null;
-  const json = JSON.stringify(entry);
   const updatedAt = Math.max(chatUpdatedAt(entry.data, entry.capturedAt), minUpdatedAt);
+  const json = JSON.stringify(withoutDuplicates(entry));
+  const packed = await pack(json);
 
   await writeTx(
     async (db) => {
       await db.runAsync(
-        `INSERT INTO chats (host, id, title, updated_at, last_access, size, entry)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO chats (host, id, title, updated_at, last_access, size, entry, packed)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1)
        ON CONFLICT (host, id) DO UPDATE SET
          title = COALESCE(excluded.title, title), updated_at = excluded.updated_at,
-         last_access = excluded.last_access, size = excluded.size, entry = excluded.entry`,
-        [host, id, title, updatedAt, Date.now(), json.length, json]
+         last_access = excluded.last_access, size = excluded.size, entry = excluded.entry,
+         packed = 1`,
+        [host, id, title, updatedAt, Date.now(), json.length, packed]
       );
       const row = await db.getFirstAsync<{ rid: number; title: string | null }>(
         "SELECT rid, title FROM chats WHERE host = ? AND id = ?",
         [host, id]
       );
-      if (row) {
-        await db.runAsync("DELETE FROM chats_fts WHERE rowid = ?", [row.rid]);
-        await db.runAsync("INSERT INTO chats_fts (rowid, title, body) VALUES (?, ?, ?)", [
-          row.rid,
-          row.title ?? "",
-          searchableText(entry.data),
-        ]);
-      }
+      if (row) await index(db, row.rid, row.title, entry.data);
 
       const total = await db.getFirstAsync<{ size: number | null }>(
         "SELECT SUM(size) AS size FROM chats"
@@ -83,7 +102,7 @@ export async function cacheApiResponse(host: string, entry: CachedEntry, minUpda
 
 export async function readCachedEntry(host: string, id: string): Promise<CachedEntry | null> {
   const db = await getDb();
-  const row = await db.getFirstAsync<{ entry: string }>(
+  const row = await db.getFirstAsync<{ entry: Packed }>(
     "SELECT entry FROM chats WHERE host = ? AND id = ?",
     [host, id]
   );
@@ -98,7 +117,7 @@ export async function readCachedEntry(host: string, id: string): Promise<CachedE
       ]),
     { disposable: true }
   ).catch((e) => logWarn("cache", "access time not saved", { error: getErrorMessage(e) }));
-  return JSON.parse(row.entry) as CachedEntry;
+  return JSON.parse(await unpack(row.entry)) as CachedEntry;
 }
 
 /** Cached chats, most recently updated first. */
@@ -122,12 +141,81 @@ export async function searchCache(query: string): Promise<CacheIndexItem[]> {
       [like]
     );
   }
-  return db.getAllAsync<CacheIndexItem>(
-    `SELECT ${INDEX_COLUMNS} FROM chats
-     WHERE rid IN (SELECT rowid FROM chats_fts WHERE chats_fts MATCH ?)
+  const match = trigrams(q)
+    .map((t) => `"${t.replace(/"/g, '""')}"`)
+    .join(" AND ");
+  const found = await db.getAllAsync<CacheIndexItem & { rid: number; packed: number }>(
+    `SELECT ${INDEX_COLUMNS}, rid, packed FROM chats
+     WHERE rid IN (SELECT rowid FROM chats_fts WHERE chats_fts MATCH ?) OR packed = 0
      ORDER BY updated_at DESC`,
-    [`"${q.replace(/"/g, '""')}"`]
+    [match]
   );
+
+  // The index says which chats have all the pieces, not whether they are next to each other.
+  const needle = JSON.stringify(q).slice(1, -1);
+  const exact = [...q].length === 3;
+  const unsure = found.filter(
+    (c) => !(exact && c.packed) && !c.title?.toLowerCase().includes(q.toLowerCase())
+  );
+  const wrong = new Set(unsure.map((c) => c.rid));
+  for (let i = 0; i < unsure.length; i += SEARCH_BATCH) {
+    const rows = await db.getAllAsync<{ rid: number; entry: Packed }>(
+      `SELECT rid, entry FROM chats WHERE rid IN (${unsure
+        .slice(i, i + SEARCH_BATCH)
+        .map((c) => c.rid)
+        .join()})`
+    );
+    const keep = await contain(
+      rows.map((r) => r.entry),
+      needle
+    );
+    rows.forEach((r, n) => keep[n] && wrong.delete(r.rid));
+  }
+  return found
+    .filter((c) => !wrong.has(c.rid))
+    .map(({ key, host, id, title, updatedAt }) => ({ key, host, id, title, updatedAt }));
+}
+
+function trigrams(text: string): string[] {
+  const chars = [...text];
+  return [...new Set(chars.slice(2).map((_, i) => chars.slice(i, i + 3).join("")))];
+}
+
+/**
+ * Converts chats saved by versions that didn't compress them, one at a time so that other work can
+ * go on. They stay readable and searchable meanwhile.
+ */
+export async function packOldChats(): Promise<void> {
+  const db = await getDb();
+  let last = 0;
+  for (;;) {
+    const next = await db.getFirstAsync<{ rid: number }>(
+      "SELECT rid FROM chats WHERE packed = 0 AND rid > ? ORDER BY rid LIMIT 1",
+      [last]
+    );
+    if (!next) break;
+    last = next.rid;
+    await writeTx(
+      async (tx) => {
+        // Read again: a sync may have replaced it.
+        const row = await tx.getFirstAsync<{ title: string | null; entry: string }>(
+          "SELECT title, entry FROM chats WHERE rid = ? AND packed = 0",
+          [last]
+        );
+        if (!row) return;
+        const entry = JSON.parse(row.entry) as CachedEntry;
+        const json = JSON.stringify(withoutDuplicates(entry));
+        await tx.runAsync("UPDATE chats SET entry = ?, size = ?, packed = 1 WHERE rid = ?", [
+          await pack(json),
+          json.length,
+          last,
+        ]);
+        await index(tx, last, row.title, entry.data);
+      },
+      { disposable: true }
+    );
+  }
+  await compactDb();
 }
 
 /** Updated-at timestamps of everything cached for a host, keyed by chat id. */

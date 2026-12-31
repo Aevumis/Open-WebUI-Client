@@ -13,6 +13,8 @@ type PageApi = {
   request(id: string, path: string, method: string, body: string | null, timeoutMs: number): void;
   /** Puts text in the composer of a new chat, without sending it. */
   compose(text: string, newChatUrl: string): void;
+  /** The app's answer to a savedChat message; null if it has no copy. */
+  savedChat(id: string, data: unknown): void;
   /** Hands a file to the app, using the page's session. */
   download(url: string, filename: string): void;
 };
@@ -43,6 +45,7 @@ export function install(config: PageConfig): void {
   const origFetch = window.fetch.bind(window);
   /** Requests made for the app, which must not be captured as if the site had made them. */
   const appRequests = new Set<string>();
+  const savedChats = new Map<string, (data: unknown) => void>();
   let online = config.online;
 
   const setDark = installTheme(config.dark);
@@ -51,6 +54,7 @@ export function install(config: PageConfig): void {
       online = v;
     },
     setDark,
+    savedChat: (id, data) => savedChats.get(id)?.(data),
     compose: (text, newChatUrl) => compose(text, newChatUrl, post),
     download: (url, filename) => sendFile(window.fetch(url), filename, post),
     request: (id, path, method, body, timeoutMs) => {
@@ -80,11 +84,18 @@ export function install(config: PageConfig): void {
 
   guard("online patch", patchOnLine);
   guard("auth capture", () => installAuthCapture(config.host, post));
-  guard("fetch", () => installFetch(config.host, post, appRequests));
+  guard("fetch", () => installFetch(config.host, post, appRequests, savedChats));
   guard("send interception", () => installSendInterception(post, () => online));
   guard("links", () => installLinks(post));
   guard("downloads", () => installDownloads(origFetch, post));
-  guard("service worker", () => installServiceWorker(origFetch, post));
+  guard("cleanup", () => {
+    // Again when leaving, because until the next page load a removed worker keeps storing files.
+    const clean = () => void removeServiceWorker().catch(() => {});
+    clean();
+    window.addEventListener("pagehide", clean);
+    document.addEventListener("visibilitychange", clean);
+  });
+  guard("version", () => void reportVersion(origFetch, post).catch(() => {}));
   guard("session watch", () => watchSession(post));
   post({ type: "installed" });
 }
@@ -186,9 +197,30 @@ function installAuthCapture(host: string, post: (m: PageMessage) => void) {
 const requestKey = (path: string, body: unknown) =>
   `${path} ${typeof body === "string" ? body : ""}`;
 
-/** Queues chat requests that never reached the server, and copies opened chats to the cache. */
-function installFetch(host: string, post: (m: PageMessage) => void, appRequests: Set<string>) {
+/**
+ * Queues chat requests that never reached the server, copies opened chats to the cache, and opens
+ * them from there when the server can't be reached.
+ */
+function installFetch(
+  host: string,
+  post: (m: PageMessage) => void,
+  appRequests: Set<string>,
+  savedChats: Map<string, (data: unknown) => void>
+) {
   const inner = window.fetch;
+  let asked = 0;
+  const askForSavedChat = (chatId: string) =>
+    new Promise<unknown>((resolve) => {
+      const id = String(++asked);
+      const settle = (data: unknown) => {
+        clearTimeout(timer);
+        savedChats.delete(id);
+        resolve(data);
+      };
+      const timer = setTimeout(() => settle(null), 5000);
+      savedChats.set(id, settle);
+      post({ type: "savedChat", id, chatId });
+    });
   /** The chat handed over last, because the site often fetches the same one repeatedly. */
   let captured = "";
   window.fetch = async function (input: RequestInfo | URL, init?: RequestInit) {
@@ -208,6 +240,16 @@ function installFetch(host: string, post: (m: PageMessage) => void, appRequests:
       const aborted = (e as { name?: string } | null)?.name === "AbortError";
       if (!aborted && own && /^\/api\/(v1\/)?chat\/completions$/.test(own.pathname)) {
         queueRequest(init?.body, post);
+      }
+      const chatId = own?.pathname.match(/^\/api\/v1\/chats\/([0-9a-fA-F-]+)$/)?.[1];
+      const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+      if (!aborted && chatId && method.toUpperCase() === "GET") {
+        const saved = await askForSavedChat(chatId);
+        if (saved) {
+          return new Response(JSON.stringify(saved), {
+            headers: { "content-type": "application/json" },
+          });
+        }
       }
       throw e;
     }
@@ -448,18 +490,29 @@ function installDownloads(origFetch: typeof fetch, post: (m: PageMessage) => voi
   );
 }
 
-/** Optional: lets the page itself open offline when the server hosts our worker (webui-sw/). */
-function installServiceWorker(origFetch: typeof fetch, post: (m: PageMessage) => void) {
-  if (!("serviceWorker" in navigator)) return;
-  origFetch("/sw.js", { method: "HEAD", cache: "no-store" })
-    .then((res) => {
-      // Servers that answer every unknown path with their HTML page don't have a worker.
-      const found = res.ok && /javascript/.test(res.headers.get("content-type") ?? "");
-      post({ type: "swStatus", hasSW: found });
-      if (found) return navigator.serviceWorker.register("/sw.js", { scope: "/" });
-      return undefined;
-    })
-    .catch(() => {});
+/**
+ * Older versions of the app registered the worker from webui-sw/. It kept a second copy of every
+ * chat, and of the site's files after each server update, and never deleted them. The WebView's own
+ * cache and the chats saved in the app do the same job.
+ */
+async function removeServiceWorker() {
+  if ("serviceWorker" in navigator) {
+    for (const r of await navigator.serviceWorker.getRegistrations()) {
+      const worker = r.active ?? r.waiting ?? r.installing;
+      if (worker && new URL(worker.scriptURL).pathname === "/sw.js") await r.unregister();
+    }
+  }
+  if ("caches" in window) {
+    for (const name of await caches.keys()) {
+      if (/^owui-(shell|asset|api)-/.test(name)) await caches.delete(name);
+    }
+  }
+}
+
+async function reportVersion(origFetch: typeof fetch, post: (m: PageMessage) => void) {
+  const res = await origFetch("/_app/version.json", { cache: "no-store" });
+  const version = res.ok ? (await res.json())?.version : null;
+  if (typeof version === "string") post({ type: "webVersion", version });
 }
 
 /**

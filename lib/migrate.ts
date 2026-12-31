@@ -1,8 +1,10 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as FileSystem from "expo-file-system/legacy";
-import { cacheApiResponse, getCachedVersions, type CachedEntry } from "./cache";
+import { cacheApiResponse, getCachedVersions, packOldChats, type CachedEntry } from "./cache";
 import { getErrorMessage } from "./error-utils";
+import { TEMP_FILE_MAX_AGE_MS } from "./constants";
 import { info as logInfo, warn as logWarn } from "./log";
+import { deleteOldTempFiles } from "./native-storage";
 import { enqueue } from "./outbox";
 import { STORAGE_KEYS } from "./storage-keys";
 import { getStorageJSON } from "./storage-utils";
@@ -67,4 +69,15 @@ export function migrateLegacyData(): Promise<void> {
     }
   })();
   return running;
+}
+
+/** Frees space that older versions and finished work left behind. Never rejects. */
+export async function tidyStorage(): Promise<void> {
+  for (const step of [packOldChats, () => deleteOldTempFiles(TEMP_FILE_MAX_AGE_MS)]) {
+    try {
+      await step();
+    } catch (e) {
+      logWarn("cache", "tidying failed, will retry next launch", { error: getErrorMessage(e) });
+    }
+  }
 }

@@ -3,7 +3,7 @@ import * as Haptics from "expo-haptics";
 import * as Sharing from "expo-sharing";
 import * as WebBrowser from "expo-web-browser";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useColorScheme } from "react-native";
+import { AppState, useColorScheme } from "react-native";
 import Toast from "react-native-toast-message";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import {
@@ -12,16 +12,18 @@ import {
   pageScript,
   parsePageMessage,
   requestScript,
+  savedChatScript,
   setDarkScript,
   setOnlineScript,
   type PageMessage,
 } from "../lib/bridge";
-import { cacheApiResponse } from "../lib/cache";
+import { cacheApiResponse, readCachedEntry } from "../lib/cache";
 import { NETWORK_TIMEOUT } from "../lib/constants";
 import { getErrorMessage } from "../lib/error-utils";
 import { sanitizeFilename } from "../lib/file-utils";
 import { uuid } from "../lib/ids";
 import { debug as logDebug, warn as logWarn } from "../lib/log";
+import { saveCookies } from "../lib/native-storage";
 import type { ServerEngine } from "../lib/server-engine";
 import type { SessionRequest } from "../lib/session";
 import { STORAGE_KEYS } from "../lib/storage-keys";
@@ -36,8 +38,6 @@ import {
 } from "../lib/transport";
 import { ConversationData, OutboxBody } from "../lib/types";
 import { safeParseUrl } from "../lib/url-utils";
-
-const SW_DOCS = "https://github.com/Aevumis/Open-WebUI-Client/tree/main/webui-sw";
 
 type Pending = { resolve: (r: ApiResponse) => void; reject: (e: Error) => void };
 
@@ -96,6 +96,13 @@ export default function OpenWebUIView({
     return () => engine.pageDone();
   }, [engine]);
 
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (s) => {
+      if (s !== "active") saveCookies().catch(() => {});
+    });
+    return () => sub.remove();
+  }, []);
+
   const connectPage = useCallback(() => {
     disconnectPage();
     unregister.current = registerPageTransport(host, {
@@ -133,6 +140,7 @@ export default function OpenWebUIView({
           break;
         case "ready":
           setSignedIn(true);
+          saveCookies().catch(() => {});
           connectPage();
           break;
         case "signedOut":
@@ -205,16 +213,17 @@ export default function OpenWebUIView({
         }
         case "downloadFailed":
           throw new Error(msg.detail);
-        case "swStatus": {
-          const key = STORAGE_KEYS.swHint(host);
-          if (msg.hasSW || (await getStorageJSON<number>(key, 0)) > 0) break;
-          await setStorageJSON(key, 1);
-          Toast.show({
-            type: "info",
-            text1: "Offline chats are saved in the app",
-            text2: "Server admins can also enable offline pages. Tap to learn more.",
-            onPress: () => void WebBrowser.openBrowserAsync(SW_DOCS),
-          });
+        case "webVersion": {
+          // After a server update, files of the old site only take up space.
+          const key = STORAGE_KEYS.webVersion(host);
+          if ((await getStorageJSON<string | null>(key, null)) === msg.version) break;
+          webref.current?.clearCache?.(true);
+          await setStorageJSON(key, msg.version);
+          break;
+        }
+        case "savedChat": {
+          const entry = await readCachedEntry(host, msg.chatId).catch(() => null);
+          inject(savedChatScript(msg.id, entry?.data));
           break;
         }
       }

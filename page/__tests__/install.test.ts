@@ -3,6 +3,7 @@ import {
   pageScript,
   parsePageMessage,
   requestScript,
+  savedChatScript,
   composeScript,
   downloadScript,
   setOnlineScript,
@@ -243,4 +244,30 @@ describe("parsePageMessage", () => {
   ])("rejects a message with %s", (_, m) => {
     expect(parsePageMessage(JSON.stringify(m), "n")).toBeNull();
   });
+});
+
+it("opens a chat from the app's copy when the server can't be reached", async () => {
+  (window as any).Response ??= class {
+    constructor(private body: string) {}
+    json = async () => JSON.parse(this.body);
+  };
+  network.mockRejectedValue(new TypeError("Failed to fetch"));
+  const path = `/api/v1/chats/${CHAT}`;
+
+  const opened = window.fetch(path);
+  await flush();
+  const [ask] = ofType("savedChat");
+  expect(ask.chatId).toBe(CHAT);
+  run(savedChatScript(ask.id, { id: CHAT, chat: { title: "Saved" } }));
+  expect(await (await opened).json()).toMatchObject({ chat: { title: "Saved" } });
+  expect(ofType("cacheResponse")).toEqual([]);
+
+  const missing = window.fetch(path);
+  missing.catch(() => {});
+  await flush();
+  run(savedChatScript(ofType("savedChat")[1].id, undefined));
+  await expect(missing).rejects.toThrow("Failed to fetch");
+
+  await expect(window.fetch(path, { method: "DELETE" })).rejects.toThrow("Failed to fetch");
+  expect(ofType("savedChat")).toHaveLength(2);
 });

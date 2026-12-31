@@ -3,10 +3,11 @@ import {
   cacheApiResponse,
   clearHostCache,
   getCacheIndex,
+  packOldChats,
   readCachedEntry,
   searchCache,
 } from "../cache";
-import { resetDbForTests } from "../db";
+import { getDb, resetDbForTests } from "../db";
 
 const HOST = "a.example.com";
 const put = (id: string, title: string, text: string, host = HOST, updated_at = 1_700_000_000) =>
@@ -69,4 +70,50 @@ it("evicts the least recently read chats when over the size limit", async () => 
     clock.mockRestore();
     Object.defineProperty(constants, "CACHE_MAX_SIZE_BYTES", restore);
   }
+});
+
+it("finds only chats with the words next to each other, ignoring case", async () => {
+  // Has every three-letter piece of "abcde", but not the word.
+  await put("a1", "Pieces", "abcd bcde");
+  await put("a2", "Whole", 'He said "ABCDE\\n"');
+  expect(await ids("abcde")).toEqual(["a2"]);
+  expect(await ids('"abcde\\n"')).toEqual(["a2"]);
+  await put("a2", "Whole", "something else");
+  expect(await ids("abcde")).toEqual([]);
+});
+
+it("stores each message once, compressed", async () => {
+  const text = "The same sentence again. ".repeat(400);
+  const m = { id: "m", role: "user" as const, content: text };
+  await cacheApiResponse(HOST, {
+    url: `https://${HOST}/api/v1/chats/a1`,
+    capturedAt: 1,
+    data: { id: "a1", chat: { title: "T", messages: { m }, history: { messages: { m } } } },
+  });
+  const row = await (await getDb()).getFirstAsync<any>("SELECT size, entry FROM chats");
+  expect(row.size).toBeLessThan(text.length * 1.5);
+  expect(row.entry.length).toBeLessThan(text.length / 10);
+  const entry = await readCachedEntry(HOST, "a1");
+  expect(entry?.data.chat).toEqual({ title: "T", history: { messages: { m } } });
+});
+
+it("converts chats from older versions, which can be read and searched before that too", async () => {
+  await put("a1", "Travel", "Night train to Vienna");
+  const db = await getDb();
+  const entry = await readCachedEntry(HOST, "a1");
+  // As version 1 of the database left it.
+  await db.execAsync("DELETE FROM chats_fts");
+  await db.runAsync("UPDATE chats SET packed = 0, entry = ?", [JSON.stringify(entry)]);
+  const before = await getCacheIndex();
+  expect(await ids("train to")).toEqual(["a1"]);
+  expect(await ids("train from")).toEqual([]);
+
+  await packOldChats();
+  expect(await db.getFirstAsync("SELECT packed, typeof(entry) AS type FROM chats")).toMatchObject({
+    packed: 1,
+    type: "blob",
+  });
+  expect(await readCachedEntry(HOST, "a1")).toEqual(entry);
+  expect(await ids("train to")).toEqual(["a1"]);
+  expect(await getCacheIndex()).toEqual(before);
 });

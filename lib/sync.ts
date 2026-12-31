@@ -1,7 +1,9 @@
 import { cacheApiResponse, getCachedVersions } from "./cache";
 import { toEpochMs } from "./chat-content";
 import { SYNC_BUSY_WAIT_MS } from "./constants";
-import { info as logInfo } from "./log";
+import { compactDb } from "./db";
+import { getErrorMessage } from "./error-utils";
+import { info as logInfo, warn as logWarn } from "./log";
 import { getSettings } from "./settings";
 import { STORAGE_KEYS } from "./storage-keys";
 import { getStorageJSON, setStorageJSON } from "./storage-utils";
@@ -136,6 +138,11 @@ export async function syncServer(
     const runs = await Promise.allSettled(Array.from({ length: Math.max(1, parallel) }, worker));
     for (const r of runs) if (r.status === "rejected") throw r.reason;
 
+    if (todo.length) {
+      await compactDb().catch((e) =>
+        logWarn("sync", "compacting failed", { error: getErrorMessage(e) })
+      );
+    }
     const result: SyncResult = { ok: true, downloaded: todo.length - failed, failed };
     if (failed === 0) await setStorageJSON(STORAGE_KEYS.syncLastTime(host), Date.now());
     logInfo("sync", "done", { transport: api.kind, listed: listed.size, ...result });

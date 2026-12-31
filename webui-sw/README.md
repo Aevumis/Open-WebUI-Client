@@ -1,5 +1,7 @@
 # Open WebUI Client Service Worker deployment
 
+> **No longer used.** The app does this itself now and removes this worker when it finds it. You can delete `/sw.js` and `/offline.html` from your server once everyone has updated the app.
+
 This folder contains a minimal Service Worker (`sw.js`) and offline fallback page (`offline.html`) that you can mount at the root of your Open WebUI origin to enable:
 
 - Offline app shell (`offline.html`) for navigations

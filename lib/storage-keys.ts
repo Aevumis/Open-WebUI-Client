@@ -24,6 +24,9 @@ export const STORAGE_KEYS = {
   // Set when the offer to work while the app is closed was declined
   backgroundDeclined: (host: string) => `background:declined:${host}`,
 
-  // Service Worker Hints
+  // The build of the server's site that the WebView's cache was filled from
+  webVersion: (host: string) => `web:version:${host}`,
+
+  // No longer written; removed along with the server
   swHint: (host: string) => `swhint:${host}`,
 } as const;
