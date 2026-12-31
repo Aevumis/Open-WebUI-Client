@@ -11,3 +11,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added/Changed
 - fix(release): make PR creation non-fatal due to permission restrictions (a1eefe9)
+## [1.0.1-rc10] - 2026-12-31
+
+### Added/Changed
+- perf: sync in parallel, shrink the Android app, and fix background work (7ae6cbd)
